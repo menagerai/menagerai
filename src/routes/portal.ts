@@ -6,6 +6,8 @@ import { decideFrom } from '../decide';
 import { flash } from '../flash';
 import { LANG_COOKIE, pickLang } from '../i18n';
 import { requireSession } from '../middleware/auth';
+import { launcherRateLimit } from '../middleware/rate-limit';
+import { adminCsrf as sessionCsrf } from '../middleware/csrf';
 import { clearSessionCookie, destroySession, revokeSession } from '../sessions';
 import { describeUserAgent } from '../util';
 import { listGroups } from '../services/app-groups';
@@ -61,7 +63,7 @@ export function launcherSections(tiles: Tile[], groups: AppGroup[]): Section[] {
 // App launcher — shows only the apps the signed-in user can access, grouped by
 // app group. Groups are display-only: filtering happens first, per app, exactly
 // as before, so a group can never surface an app the user can't reach.
-portalRouter.get('/', requireSession, async (req, res) => {
+portalRouter.get('/', requireSession, sessionCsrf, launcherRateLimit, async (req, res) => {
   const user = req.user!;
   const [apps, groups, roles] = await Promise.all([
     col.apps.find({ status: 'active' }).sort({ name: 1 }).toArray(),
@@ -98,7 +100,7 @@ portalRouter.get('/', requireSession, async (req, res) => {
 // revoke any one of them. Revoking deletes the session doc, so that device is
 // bounced to login on its next portal OR linked-app request (both run loadUser →
 // touchSession, which returns null for a missing doc) — leaving other sessions up.
-portalRouter.get('/profile', requireSession, async (req, res) => {
+portalRouter.get('/profile', requireSession, sessionCsrf, async (req, res) => {
   const user = req.user!;
   const now = new Date();
   const docs = await col.sessions
@@ -127,7 +129,7 @@ portalRouter.get('/profile', requireSession, async (req, res) => {
 // only ever end their OWN session (the opaque _id is unguessable, but scoping is
 // defense-in-depth against IDOR). The id is an opaque base64url token, not an
 // ObjectId — compare as a plain string.
-portalRouter.post('/profile/sessions/:id/revoke', requireSession, async (req, res) => {
+portalRouter.post('/profile/sessions/:id/revoke', requireSession, sessionCsrf, async (req, res) => {
   const user = req.user!;
   const id = String(req.params.id);
   // Revoking your CURRENT session logs you out here, so just delete it (the cookie

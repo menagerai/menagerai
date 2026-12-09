@@ -1,4 +1,5 @@
-import { Request, Router } from 'express';
+import { NextFunction, Request, Response, Router } from 'express';
+import { accessRateLimit } from '../middleware/rate-limit';
 import { col } from '../db';
 import { decide, decideFrom } from '../decide';
 import { getIdentityProvider } from '../idp';
@@ -16,7 +17,10 @@ function bearer(req: Request): string | null {
 }
 
 async function subjectFromToken(token: string): Promise<string | null> {
-  return tokenCache.read(token, async () => (await getIdentityProvider()?.userinfo(token))?.sub || null);
+  return tokenCache.read(token, async () => {
+    const sub = (await getIdentityProvider()?.userinfo(token))?.sub;
+    return typeof sub === 'string' && sub ? sub : null;
+  });
 }
 
 // Coarse, gate-level access check: may this subject reach the app at all? The
@@ -28,27 +32,36 @@ async function checkOne(sub: string, appKey: string) {
   return { app: appKey, allowed: d.allowed };
 }
 
-// User-token mode: subject = the token's sub. See authorization-semantics §2.
-accessRouter.post('/api/access/check', async (req, res) => {
+// Resolve authentication before quota attribution; rotating credentials for the
+// same verified subject must not create fresh request budgets.
+async function requireSubject(req: Request, res: Response, next: NextFunction) {
   const token = bearer(req);
   if (!token) return res.status(401).json({ error: 'unauthenticated' });
   const sub = await subjectFromToken(token);
   if (!sub) return res.status(401).json({ error: 'invalid_token' });
+  res.locals.accessSubject = sub;
+  next();
+}
+
+// User-token mode: subject = the token's sub. See authorization-semantics §2.
+accessRouter.post('/api/access/check', requireSubject, accessRateLimit, async (req, res) => {
+  const sub = res.locals.accessSubject as string;
   const { app } = req.body || {};
-  if (!app) return res.status(400).json({ error: 'app required' });
+  if (typeof app !== 'string' || !app.trim()) return res.status(400).json({ error: 'app must be a non-empty string' });
   const result = await checkOne(sub, app);
   res.json({ subject: sub, ...result });
 });
 
-accessRouter.post('/api/access/batch-check', async (req, res) => {
-  const token = bearer(req);
-  if (!token) return res.status(401).json({ error: 'unauthenticated' });
+accessRouter.post('/api/access/batch-check', (req, res, next) => {
+  if (!bearer(req)) return res.status(401).json({ error: 'unauthenticated' });
   const apps: unknown = req.body?.apps;
   if (!Array.isArray(apps) || apps.length > 200 || apps.some(a => typeof a !== 'string' || !a.trim())) {
     return res.status(400).json({ error: 'apps must be an array of at most 200 non-empty strings' });
   }
-  const sub = await subjectFromToken(token);
-  if (!sub) return res.status(401).json({ error: 'invalid_token' });
+  next();
+}, requireSubject, accessRateLimit, async (req, res) => {
+  const apps = req.body.apps as string[];
+  const sub = res.locals.accessSubject as string;
   if (!apps.length) return res.json({ subject: sub, results: [] });
   const keys = [...new Set(apps as string[])];
   const [user, appDocs] = await Promise.all([

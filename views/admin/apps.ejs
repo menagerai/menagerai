@@ -14,7 +14,7 @@
         <td><%= t('common.status.' + a.status) %></td>
         <td><code><%= a.base_path || ('/apps/' + a.key) %></code></td>
         <td><%= a.default_base_url ? a.default_base_url : '—' %></td>
-        <td class="act"><form method="post" action="/admin/apps/<%= a.key %>/delete" data-confirm="<%= t('apps.deleteConfirm', { key: a.key }) %>"><button class="danger"><%= t('common.delete') %></button></form></td>
+        <td class="act"><form method="post" action="/admin/apps/<%= a.key %>/delete" data-confirm="<%= t('apps.deleteConfirm', { key: a.key }) %>"><%- include('../partials/csrf') %><button class="danger"><%= t('common.delete') %></button></form></td>
       </tr>
     <% }) %>
   </tbody>
@@ -22,7 +22,7 @@
 </div>
 
 <h2><%= t('apps.registerApp') %></h2>
-<form class="card row" method="post" action="/admin/apps">
+<form class="card row" method="post" action="/admin/apps"><%- include('../partials/csrf') %>
   <label><%= t('apps.colKey') %>
     <%- include('../partials/info', { tip: t('apps.keyTip') }) %>
     <input name="key" placeholder="demo" required pattern="[a-z0-9][a-z0-9_-]{0,63}" title="<%= t('apps.keyTip') %>" />

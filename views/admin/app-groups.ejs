@@ -11,21 +11,21 @@
     <% groups.forEach(function(g, i){ %>
       <li data-key="<%= g.key %>">
         <span class="drag-handle" title="<%= t('appGroups.dragHandle') %>" aria-hidden="true">⠿</span>
-        <form class="name-form" method="post" action="/admin/app-groups/<%= g.key %>">
+        <form class="name-form" method="post" action="/admin/app-groups/<%= g.key %>"><%- include('../partials/csrf') %>
           <input name="name" value="<%= g.name %>" aria-label="<%= t('appGroups.colName') %> (<%= g.key %>)" />
           <button><%= t('common.save') %></button>
         </form>
         <span class="meta"><code><%= g.key %></code> · <%= t('appGroups.appCount', { n: g.appCount }) %></span>
         <span class="acts">
-          <form method="post" action="/admin/app-groups/<%= g.key %>/move">
+          <form method="post" action="/admin/app-groups/<%= g.key %>/move"><%- include('../partials/csrf') %>
             <input type="hidden" name="dir" value="up" />
             <button title="<%= t('appGroups.moveUp') %>" aria-label="<%= t('appGroups.moveUp') %>" <%= i === 0 ? 'disabled' : '' %>>▲</button>
           </form>
-          <form method="post" action="/admin/app-groups/<%= g.key %>/move">
+          <form method="post" action="/admin/app-groups/<%= g.key %>/move"><%- include('../partials/csrf') %>
             <input type="hidden" name="dir" value="down" />
             <button title="<%= t('appGroups.moveDown') %>" aria-label="<%= t('appGroups.moveDown') %>" <%= i === groups.length - 1 ? 'disabled' : '' %>>▼</button>
           </form>
-          <form method="post" action="/admin/app-groups/<%= g.key %>/delete" data-confirm="<%= t('appGroups.deleteConfirm', { name: g.name }) %>">
+          <form method="post" action="/admin/app-groups/<%= g.key %>/delete" data-confirm="<%= t('appGroups.deleteConfirm', { name: g.name }) %>"><%- include('../partials/csrf') %>
             <button class="danger"><%= t('common.delete') %></button>
           </form>
         </span>
@@ -33,7 +33,7 @@
     <% }) %>
   </ul>
   <%# Drag-to-reorder fills this with the new key order and submits it. %>
-  <form id="reorderForm" method="post" action="/admin/app-groups/reorder" hidden></form>
+  <form id="reorderForm" method="post" action="/admin/app-groups/reorder" hidden><%- include('../partials/csrf') %></form>
   <script src="/admin/vendor/sortable.min.js"></script>
   <script>
     (function () {
@@ -46,7 +46,7 @@
         animation: 150, dataIdAttr: 'data-key', ghostClass: 'dragging',
         onEnd: function (e) {
           if (e.oldIndex === e.newIndex) return;
-          form.textContent = '';
+          form.querySelectorAll('input[name="keys"]').forEach(function (input) { input.parentNode.removeChild(input); });
           this.toArray().forEach(function (k) {
             var input = document.createElement('input');
             input.type = 'hidden'; input.name = 'keys'; input.value = k;
@@ -61,7 +61,7 @@
 <% } %>
 
 <h2><%= t('appGroups.create') %></h2>
-<form class="card row" method="post" action="/admin/app-groups">
+<form class="card row" method="post" action="/admin/app-groups"><%- include('../partials/csrf') %>
   <label><%= t('appGroups.colKey') %>
     <%- include('../partials/info', { tip: t('appGroups.keyTip') }) %>
     <input name="key" placeholder="finance" required pattern="[a-z0-9][a-z0-9_-]{0,63}" title="<%= t('appGroups.keyTip') %>" />

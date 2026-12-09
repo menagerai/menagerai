@@ -41,7 +41,7 @@ vi.mock('../src/demo/reset', () => ({ armReset: h.armReset, getResetAt: h.getRes
 import { demoAuthRouter } from '../src/demo/auth';
 import { i18n } from '../src/i18n'; // real — supplies res.locals.t for the picker view
 
-function makeApp() {
+function makeApp(sessionId?: string) {
   const app = express();
   app.set('view engine', 'ejs');
   app.set('views', path.resolve(__dirname, '..', 'views'));
@@ -54,6 +54,7 @@ function makeApp() {
     res.locals.t = (k: string, v?: Record<string, string | number>) => t(k, { brand: 'Menagerai', ...(v || {}) });
     next();
   });
+  app.use((req, _res, next) => { (req as { sessionId?: string }).sessionId = sessionId; next(); }); // trusted session fixture
   app.use(demoAuthRouter);
   return app;
 }
@@ -81,6 +82,17 @@ describe('GET /login (persona picker)', () => {
 });
 
 describe('POST /demo/login', () => {
+  it('requires the rendered CSRF proof before replacing an existing cookie identity', async () => {
+    h.usersFindOne.mockResolvedValue({ _id: 'u1', email: 'bo@demo.menagerai.dev', status: 'active' });
+    const app = makeApp('existing-demo-session');
+    const denied = await request(app).post('/demo/login').type('form').send({ email: 'bo@demo.menagerai.dev' });
+    expect(denied.status).toBe(403); expect(h.usersFindOne).not.toHaveBeenCalled(); expect(h.createSession).not.toHaveBeenCalled();
+    const page = await request(app).get('/login');
+    const token = /name="csrf-token" content="([a-f0-9]{64})"/.exec(page.text)?.[1];
+    expect(token).toBeTruthy(); expect(page.text).toContain('name="_csrf"');
+    const saved = await request(app).post('/demo/login').type('form').send({ email: 'bo@demo.menagerai.dev', _csrf: token });
+    expect(saved.status).toBe(302); expect(h.createSession).toHaveBeenCalledTimes(1);
+  });
   it('mints a session for a known persona, arms the reset, and redirects to a safe next', async () => {
     h.usersFindOne.mockResolvedValueOnce({ _id: 'u1', email: 'bo@demo.menagerai.dev', status: 'active' });
     const res = await request(makeApp()).post('/demo/login').type('form').send({ email: 'bo@demo.menagerai.dev', next: '/apps/pulse' });

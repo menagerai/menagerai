@@ -10,6 +10,7 @@ if (process.env.MONGODB_CONN_STR) {
 }
 process.env.PORTAL_BASE_URL ||= 'http://localhost:3000';
 process.env.COOKIE_SECURE = 'false';
+process.env.LAUNCHER_RATE_LIMIT_MAX = '2'; // small, explicit synthetic admission budget
 const { ObjectId } = require('mongodb');
 const db = require('../dist/db');
 const { buildPublicApp, buildGatewayApp } = require('../dist/app');
@@ -32,20 +33,31 @@ async function close(server) { if (server) { server.closeAllConnections(); await
     gateway = await listen(buildGatewayApp());
     const base = 'http://127.0.0.1:' + web.address().port;
     const verify = 'http://127.0.0.1:' + gateway.address().port + '/gateway/verify';
-    const timings = {};
+    const timings = {}; let csrfToken;
     async function get(path) {
       const start = performance.now();
       const response = await fetch(base + path, { headers: { Cookie: cookie, Connection: 'close' }, redirect: 'manual' });
       assert.equal(response.status, 200, path);
       const text = await response.text(); assert.ok(text.length > 0);
+      const token = /<meta name="csrf-token" content="([a-f0-9]{64})"/.exec(text);
+      if (token) csrfToken = token[1];
       timings[path] = Math.round((performance.now() - start) * 100) / 100;
     }
     for (const path of ['/', '/admin/users/' + id, '/admin/apps/sample', '/admin/dashboard', '/admin/app-groups']) await get(path);
-    const saved = await fetch(base + '/admin/users/' + id + '/profile', { method: 'POST', headers: { Cookie: cookie, 'X-Menagerai-Enhance': '1', 'Content-Type': 'application/x-www-form-urlencoded', Connection: 'close' }, body: 'name=Updated&department=Testing', redirect: 'manual' });
+    assert.match(csrfToken || '', /^[a-f0-9]{64}$/);
+    assert.equal((await fetch(base + '/', { headers: { Cookie: cookie, Connection: 'close' } })).status, 200);
+    const capped = await fetch(base + '/', { headers: { Cookie: cookie, 'X-Forwarded-For': '198.51.100.1', Connection: 'close' } });
+    assert.equal(capped.status, 429); assert.ok(Number(capped.headers.get('Retry-After')) > 0);
+    const rejected = await fetch(base + '/admin/users/' + id + '/profile', { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/x-www-form-urlencoded', Connection: 'close' }, body: 'name=Must-not-save', redirect: 'manual' });
+    assert.equal(rejected.status, 403); assert.equal((await db.col.users.findOne({ _id: id })).name, user.name);
+    const saved = await fetch(base + '/admin/users/' + id + '/profile', { method: 'POST', headers: { Cookie: cookie, 'X-CSRF-Token': csrfToken, 'X-Menagerai-Enhance': '1', 'Content-Type': 'application/x-www-form-urlencoded', Connection: 'close' }, body: 'name=Updated&department=Testing', redirect: 'manual' });
     assert.equal(saved.status, 200); assert.equal((await saved.json()).ok, true);
     assert.equal((await db.col.users.findOne({ _id: id })).name, 'Updated');
+    const otherSession = await createSession(user);
+    const revoked = await fetch(base + '/profile/sessions/' + otherSession + '/revoke', { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/x-www-form-urlencoded', Connection: 'close' }, body: new URLSearchParams({ _csrf: csrfToken }), redirect: 'manual' });
+    assert.equal(revoked.status, 302); assert.ok((await db.col.sessions.findOne({ _id: otherSession })).revoked_at);
     const form = new FormData(); form.set('file', new Blob(['email,name\nnew@example.test,New\n'], { type: 'text/csv' }), 'synthetic.csv');
-    const queued = await fetch(base + '/admin/users/import', { method: 'POST', headers: { Cookie: cookie, 'X-Menagerai-Enhance': '1', 'Idempotency-Key': 'smoke-import', Connection: 'close' }, body: form });
+    const queued = await fetch(base + '/admin/users/import', { method: 'POST', headers: { Cookie: cookie, 'X-CSRF-Token': csrfToken, 'X-Menagerai-Enhance': '1', 'Idempotency-Key': 'smoke-import', Connection: 'close' }, body: form });
     assert.equal(queued.status, 202);
     const job = await queued.json(); let done;
     for (let i = 0; i < 100; i++) {
@@ -97,6 +109,6 @@ async function close(server) { if (server) { server.closeAllConnections(); await
       assert.ok(indexes.has('day_1'), 'global date ranking must use the day-leading index');
       queryPlan = { global_date_index: 'day_1', synthetic_history_rows: 5000 };
     }
-    console.log(JSON.stringify({ backend: process.env.MONGODB_CONN_STR ? 'mongodb' : 'sqlite-worker', runtime: process.version, synthetic: true, assertions: 'pages, no-redirect save, async CSV import, grant revoke, public bypass', timings_ms: timings, query_plan: queryPlan }));
+    console.log(JSON.stringify({ backend: process.env.MONGODB_CONN_STR ? 'mongodb' : 'sqlite-worker', runtime: process.version, synthetic: true, assertions: 'pages, CSRF/native+enhanced saves, idempotent imports, launcher quota, grant revoke, public bypass, fresh previews', timings_ms: timings, query_plan: queryPlan }));
   } finally { await close(web); await close(gateway); await db.close(); }
 })().catch((err) => { console.error(err); process.exitCode = 1; });

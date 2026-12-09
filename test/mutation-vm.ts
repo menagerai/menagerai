@@ -30,6 +30,7 @@ export class Element {
   get previousElementSibling(): Element | null { return this.parentNode?.children[this.parentNode.children.indexOf(this) - 1] || null; }
   appendChild(child: Element) { if (child.parentNode) child.parentNode.children.splice(child.parentNode.children.indexOf(child), 1); this.children.push(child); child.parentNode = this; return child; }
   insertBefore(child: Element, before: Element | null) { if (!before) return this.appendChild(child); if (child.parentNode) child.parentNode.children.splice(child.parentNode.children.indexOf(child), 1); this.children.splice(this.children.indexOf(before), 0, child); child.parentNode = this; return child; }
+  removeChild(child: Element) { this.children.splice(this.children.indexOf(child), 1); child.parentNode = undefined; return child; }
   setAttribute(k: string, v: string) { this.attrs[k] = v; }
   getAttribute(k: string) { return this.attrs[k] ?? null; }
   hasAttribute(k: string) { return k in this.attrs; }

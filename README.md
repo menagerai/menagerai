@@ -122,6 +122,24 @@ Open `PORTAL_BASE_URL` and sign in as `SUPERADMIN_EMAIL`. On the first valid sta
 
 **Deploying for real?** See the [**Deployment & Bootstrap Runbook**](./DEPLOY.md) for the full production setup on Coolify — not just deploying Menagerai itself, but also **how to bring your own apps under its gateway** (per-app access control, trusted identity headers, and end-to-end verification).
 
+### Browser mutation protection
+
+Authenticated browser POSTs require session-bound CSRF proof. Native forms include a hidden `_csrf` field; enhanced and resume requests use `X-CSRF-Token` from the page's `csrf-token` meta element. The token is separate from the session cookie, stable across web processes, and changes with the session. Invalid or missing proof returns 403 before mutation effects; native CSV uploads validate after the bounded parser and before provisioning. Profile session revocation and replacement of an authenticated demo persona are covered too.
+
+Reload previously open forms after rollout. Scripts using browser session cookies must acquire and send the rendered proof; header-credential `/api/admin` and `/api/access/*` clients do not acquire a browser-token requirement. The deliberately anonymous demo picker and legacy GET logout remain unchanged; this does not claim pre-auth login-CSRF or forced-logout prevention.
+
+### Authenticated request admission
+
+The launcher and access-check APIs use process-local, identity-keyed admission limits. Both access-check endpoints share one budget for each verified IdP subject, so rotating tokens or forwarding headers does not reset it. Launcher budgets are keyed to the authenticated local user, not a shared proxy IP. Exhausted budgets return HTTP 429 with `Retry-After` and standard quota headers, before downstream policy reads.
+
+| Optional environment variable | Default | Meaning |
+|---|---:|---|
+| `RATE_LIMIT_WINDOW_MS` | `60000` | Window duration; positive integer up to `86400000` |
+| `ACCESS_RATE_LIMIT_MAX` | `600` | Combined single/batch access requests per subject per window |
+| `LAUNCHER_RATE_LIMIT_MAX` | `120` | Launcher requests per user per window |
+
+Request limits must be positive integers up to `1000000`; invalid values fail configuration loading rather than silently disabling protection. Defaults work without adding environment fields. These are **not fleet-wide quotas**: independent processes have independent counters, and restarts reset them. Authentication/session resolution happens before these limits. Retain ingress protections for unauthenticated traffic, IdP calls and other routes; this does not throttle the internal ForwardAuth verifier.
+
 ## Programmatic administration for agents and automation
 
 Everything an administrator can manage in the portal — users, roles, app registrations, role grants, per-user overrides, email allow rules, proxy secrets, and audit logs — is also available as a JSON API under `/api/admin`. This makes Menagerai usable from AI agents, CI jobs, provisioning workflows, and other internal integrations without browser automation.
@@ -135,7 +153,7 @@ export MENAGERAI_URL="https://portal.example.com"
 export MENAGERAI_ADMIN_API_KEY="dvk_..."
 
 curl -sS "$MENAGERAI_URL/api/admin/users?q=jane" \
-  -H "$(printf 'X-API-Key: %s' "$MENAGERAI_ADMIN_API_KEY")" \
+  -H "$(printf '%s: %s' 'X-API-Key' "$MENAGERAI_ADMIN_API_KEY")" \
   -H "Accept: application/json"
 ```
 

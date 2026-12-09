@@ -4,7 +4,7 @@
 <h1><%= role.name %> <code><%= role.key %></code></h1>
 
 <h2><%= t('role.editRole') %></h2>
-<form class="card" method="post" action="/admin/roles/<%= role.key %>/edit">
+<form class="card" method="post" action="/admin/roles/<%= role.key %>/edit"><%- include('../partials/csrf') %>
   <p><label><%= t('role.name') %><br /><input name="name" value="<%= role.name %>" style="width:320px" /></label></p>
   <p><label><%= t('role.description') %><br /><input name="description" value="<%= role.description || '' %>" style="width:420px" /></label></p>
   <p><button class="primary"><%= t('common.save') %></button></p>
@@ -14,7 +14,7 @@
 <% if (role.key === protectedRole) { %>
   <p class="muted"><%= t('role.structuralCannotRename', { key: role.key }) %></p>
 <% } else { %>
-  <form class="card row" method="post" action="/admin/roles/<%= role.key %>/rename" data-confirm="<%= t('role.renameConfirm', { key: role.key }) %>">
+  <form class="card row" method="post" action="/admin/roles/<%= role.key %>/rename" data-confirm="<%= t('role.renameConfirm', { key: role.key }) %>"><%- include('../partials/csrf') %>
     <label><%= t('role.newKey') %>
       <%- include('../partials/info', { tip: t('role.newKeyTip') }) %>
       <input name="new_key" value="<%= role.key %>" pattern="[a-z0-9][a-z0-9_-]{0,63}" title="<%= t('role.newKeyTip') %>" required />
@@ -32,13 +32,13 @@
     <tbody>
       <% (role.grants||[]).forEach(function(g){ %>
         <tr><td><%= g.app %></td>
-          <td><form method="post" action="/admin/roles/<%= role.key %>/grants/delete"><input type="hidden" name="app" value="<%= g.app %>"><button class="danger"><%= t('common.remove') %></button></form></td></tr>
+          <td><form method="post" action="/admin/roles/<%= role.key %>/grants/delete"><%- include('../partials/csrf') %><input type="hidden" name="app" value="<%= g.app %>"><button class="danger"><%= t('common.remove') %></button></form></td></tr>
       <% }) %>
       <% if ((role.grants||[]).length === 0) { %><tr><td colspan="2" class="muted"><%= t('role.noGrants') %></td></tr><% } %>
     </tbody>
   </table>
   </div>
-  <form class="row" method="post" action="/admin/roles/<%= role.key %>/grants" style="margin-top:10px;">
+  <form class="row" method="post" action="/admin/roles/<%= role.key %>/grants" style="margin-top:10px;"><%- include('../partials/csrf') %>
     <% if (availableApps.length === 0) { %>
       <select name="app" disabled><option><%= t('role.allAppsGranted') %></option></select>
       <button class="primary" disabled><%= t('role.addGrant') %></button>

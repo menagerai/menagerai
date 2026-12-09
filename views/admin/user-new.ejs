@@ -5,7 +5,7 @@
   <% if (!managementConfigured) { %><%= t('userNew.logtoOff') %><% } %>
 </p>
 
-<form class="card" method="post" action="/admin/users">
+<form class="card" method="post" action="/admin/users"><%- include('../partials/csrf') %>
   <p><label><%= t('userNew.email') %>
     <%- include('../partials/info', { tip: t('userNew.emailTip') }) %>
     <br /><input name="email" type="email" style="width:320px" required /></label></p>

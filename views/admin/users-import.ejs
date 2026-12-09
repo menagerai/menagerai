@@ -7,7 +7,7 @@
   <div class="card" style="border-color:#f59e0b;"><%= t('userNew.logtoOff') %></div>
 <% } %>
 
-<form class="card" method="post" action="/admin/users/import" enctype="multipart/form-data">
+<form class="card" method="post" action="/admin/users/import" enctype="multipart/form-data"><%- include('../partials/csrf') %>
   <p><label><%= t('usersImport.fileLabel') %>
     <%- include('../partials/info', { tip: t('usersImport.fileTip') }) %>
     <br /><input name="file" type="file" accept=".csv,text/csv" required /></label></p>

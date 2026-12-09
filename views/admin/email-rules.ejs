@@ -11,12 +11,12 @@
     <% rules.forEach(function(r){ %>
       <tr>
         <td><%= typeLabel(r.type) %></td><td><code><%= r.pattern %></code></td><td><%= t('common.status.' + r.status) %></td>
-        <td><form class="row" method="post" action="/admin/email-rules/<%= r._id %>/description" style="gap:6px; flex-wrap:nowrap;">
+        <td><form class="row" method="post" action="/admin/email-rules/<%= r._id %>/description" style="gap:6px; flex-wrap:nowrap;"><%- include('../partials/csrf') %>
           <input name="description" value="<%= r.description || '' %>" placeholder="<%= t('common.descriptionPlaceholder') %>" style="width:220px" />
           <button><%= t('common.save') %></button>
         </form></td>
-        <td class="act"><form method="post" action="/admin/email-rules/<%= r._id %>/toggle"><button><%= r.status === 'active' ? t('common.disable') : t('common.enable') %></button></form></td>
-        <td class="act"><form method="post" action="/admin/email-rules/<%= r._id %>/delete" data-confirm="<%= t('email.deleteConfirm') %>"><button class="danger"><%= t('common.delete') %></button></form></td>
+        <td class="act"><form method="post" action="/admin/email-rules/<%= r._id %>/toggle"><%- include('../partials/csrf') %><button><%= r.status === 'active' ? t('common.disable') : t('common.enable') %></button></form></td>
+        <td class="act"><form method="post" action="/admin/email-rules/<%= r._id %>/delete" data-confirm="<%= t('email.deleteConfirm') %>"><%- include('../partials/csrf') %><button class="danger"><%= t('common.delete') %></button></form></td>
       </tr>
     <% }) %>
   </tbody>
@@ -24,7 +24,7 @@
 </div>
 
 <h2><%= t('email.addRule') %></h2>
-<form class="card row" method="post" action="/admin/email-rules">
+<form class="card row" method="post" action="/admin/email-rules"><%- include('../partials/csrf') %>
   <label><%= t('email.colType') %>
     <%- include('../partials/info', { tip: t('email.typeTip') }) %>
     <select name="type" id="rule-type">

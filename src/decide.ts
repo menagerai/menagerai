@@ -74,6 +74,8 @@ function freshRoles(user: User): Promise<Role[]> {
 }
 
 export async function appCached(appKey: string, authoritative = false): Promise<AppDoc | null> {
+  // Runtime callers must not turn an app identifier into a store query operator.
+  if (typeof appKey !== 'string' || !appKey.trim()) return null;
   return (authoritative ? freshAppCache : appCache).read(appKey, () => col.apps.findOne({ key: appKey }));
 }
 

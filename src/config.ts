@@ -15,6 +15,12 @@ function int(name: string, fallback: number): number {
   return n;
 }
 
+function positiveInt(name: string, fallback: number, maximum: number): number {
+  const n = int(name, fallback);
+  if (!Number.isSafeInteger(n) || n < 1 || n > maximum) throw new Error(`Env var ${name} must be a positive integer no greater than ${maximum}`);
+  return n;
+}
+
 // A fraction in [0,1]; out-of-range values are clamped rather than rejected.
 function frac(name: string, fallback: number): number {
   return Math.max(0, Math.min(1, int(name, fallback)));
@@ -103,6 +109,12 @@ export const config = {
   // derived secrets stable across resets without hardcoding them in the repo.
   // Required (>=16 chars) in demo mode — validated by src/demo/startup.ts.
   demoSecret: opt('DEMO_SECRET'),
+
+  rateLimit: {
+    windowMs: positiveInt('RATE_LIMIT_WINDOW_MS', 60_000, 86_400_000),
+    accessMax: positiveInt('ACCESS_RATE_LIMIT_MAX', 600, 1_000_000),
+    launcherMax: positiveInt('LAUNCHER_RATE_LIMIT_MAX', 120, 1_000_000),
+  },
 
   decisionCacheTtlMs: int('DECISION_CACHE_TTL_MS', 30_000),
   // App-registry cache on the verify hot path — same TTL semantics as the

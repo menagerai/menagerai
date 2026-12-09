@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { adminCsrf as sessionCsrf } from '../middleware/csrf';
 import { config } from '../config';
 import { audit } from '../audit';
 import { col } from '../db';
@@ -18,7 +19,7 @@ export const demoAuthRouter = Router();
 // can create users via the admin UI, and those must never become sign-in targets.
 const PERSONA_EMAILS = new Set(DEMO_PERSONAS.map((p) => p.email));
 
-demoAuthRouter.get('/login', (req, res) => {
+demoAuthRouter.get('/login', sessionCsrf, (req, res) => {
   res.render('demo-login', {
     user: null,
     isAdmin: false,
@@ -27,7 +28,7 @@ demoAuthRouter.get('/login', (req, res) => {
   });
 });
 
-demoAuthRouter.post('/demo/login', async (req, res) => {
+demoAuthRouter.post('/demo/login', sessionCsrf, async (req, res) => {
   // Defense in depth: the router is only mounted in demo mode, but guard the
   // session-minting endpoint independently too.
   if (!config.demoMode) return res.status(404).send('Not found');

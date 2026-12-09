@@ -14,6 +14,10 @@
   window.addEventListener('pagehide', function () { leaving = true; controllers.forEach(function (c) { c.abort(); }); });
   window.addEventListener('pageshow', function () { leaving = false; });
   async function json(url, options) {
+    if (options && options.method === 'POST') {
+      var meta = document.querySelectorAll('meta[name="csrf-token"]')[0];
+      options.headers = Object.assign({}, options.headers, { 'X-CSRF-Token': meta ? meta.getAttribute('content') : '' });
+    }
     var controller = new AbortController();
     controllers.add(controller);
     var timer = setTimeout(function () { controller.abort(); }, 40000);
@@ -49,7 +53,7 @@
     var rows = Array.from(document.querySelectorAll('#groupList > li'));
     if (!Array.isArray(saved.keys) || saved.keys.length !== rows.length || new Set(saved.keys).size !== rows.length || rows.some(function (row) { return saved.keys.indexOf(row.getAttribute('data-key')) === -1; })) throw new Error('Order changed; reload to reconcile');
     saved.keys.forEach(function (key) { var row = rows.find(function (r) { return r.getAttribute('data-key') === key; }); row.parentNode.appendChild(row); });
-    form.textContent = '';
+    form.querySelectorAll('input[name="keys"]').forEach(function (input) { input.parentNode.removeChild(input); });
     saved.keys.forEach(function (key) { var input = document.createElement('input'); input.type = 'hidden'; input.name = 'keys'; input.value = key; form.appendChild(input); });
   }
   async function refreshAccessPreview(meta) {

@@ -5,6 +5,7 @@ import { flash } from '../flash';
 import { col } from '../db';
 import { decideFrom } from '../decide';
 import { requireAdmin } from '../middleware/auth';
+import { adminCsrf, validateAdminCsrf } from '../middleware/csrf';
 import { config } from '../config';
 import { managementConfigured } from '../idp/config';
 import { dashboardActivitySnapshot, buildHeatmap, dailyCountsForApp, dailyCountsForUser, heatmapSinceDay, topAppsForUser, topUsersForApp, topAppsByActivity, topUsersByActivity, DASHBOARD_RANK_DAYS, RankBoost } from '../usage';
@@ -24,11 +25,12 @@ import { swaggerAssetsPath, swaggerHtml } from '../api/docs';
 
 // Batch user import accepts a small CSV in memory; cap the size and the
 // row count so a stray upload can't exhaust memory or hammer Logto.
-const importUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024 } });
+const importUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 10, fieldSize: 16 * 1024, parts: 12 } });
 const IMPORT_MAX_ROWS = 5000;
 
 export const adminRouter = Router();
 adminRouter.use(requireAdmin);
+adminRouter.use(adminCsrf);
 
 // Expose the active path so the sidebar can highlight the current section
 // (read in partials/head via res.locals). The sidebar itself shows for any
@@ -385,7 +387,7 @@ adminRouter.get('/users/import', async (req, res) => {
   res.render('admin/users-import', { user: req.user, isAdmin: true, roles, managementConfigured: managementConfigured() });
 });
 
-adminRouter.post('/users/import', importUpload.single('file'), async (req, res) => {
+adminRouter.post('/users/import', importUpload.single('file'), validateAdminCsrf, async (req, res) => {
   if (!req.file || !req.file.buffer || req.file.buffer.length === 0) {
     return flash(res, '/admin/users/import', 'flash.importNoFile');
   }
