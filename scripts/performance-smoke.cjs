@@ -1,6 +1,9 @@
 /* Synthetic, offline HTTP acceptance using the compiled production modules. */
 const assert = require('node:assert/strict');
 process.env.SQLITE_PATH = ':memory:';
+process.env.MONGODB_CONN_STR ||= ''; // Fence dotenv from supplying a production URI.
+process.env.DEMO_MODE = 'false';
+for (const key of ['LOGTO_ISSUER', 'LOGTO_APP_ID', 'LOGTO_APP_SECRET', 'LOGTO_M2M_APP_ID', 'LOGTO_M2M_APP_SECRET', 'LOGTO_MGMT_RESOURCE', 'LLM_PROXY_URL', 'LLM_PROXY_KEY']) process.env[key] = '';
 if (process.env.MONGODB_CONN_STR) {
   if (!/^mongodb:\/\/(?:127\.0\.0\.1|localhost|menagerai-perf-mongo)(?::\d+)?\/?$/.test(process.env.MONGODB_CONN_STR)) throw new Error('Smoke tests only admit an isolated local MongoDB');
   process.env.MONGODB_DB = 'menagerai_performance_test_' + require('node:crypto').randomUUID().replace(/-/g, '');

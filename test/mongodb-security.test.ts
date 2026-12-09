@@ -31,6 +31,6 @@ describe('MongoDB driver security compatibility', () => {
   it('declares the patched driver and its supported Node floor', () => {
     const manifest = require('../package.json');
     expect(manifest.dependencies.mongodb).toBe('^7.10.0');
-    expect(manifest.engines.node).toBe('>=20.19.0');
+    expect(manifest.engines.node).toBe('>=22.0.0');
   });
 });

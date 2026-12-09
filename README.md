@@ -60,7 +60,7 @@ Your apps enforce access.        (a ForwardAuth gateway injects trusted identity
 
 ## Quickstart
 
-**Runtime requirement:** Node.js **20.19.0 or newer**, including for the SQLite backend; the shared MongoDB/BSON dependency requires this floor. The supplied Docker image uses a supported Node 20 runtime.
+**Runtime requirement:** Node.js **22 or newer** (use a supported LTS release). The supplied Docker image and CI use Node 22; Node 20 is end-of-life and is no longer a supported deployment target.
 
 **We strongly recommend [Coolify](https://github.com/coollabsio/coolify)** (open source) to self-host both the Menagerai platform and the vibe-coded apps you put behind it. This documentation is written with Coolify in mind; compatibility with other hosting platforms is untested and therefore not guaranteed.
 
