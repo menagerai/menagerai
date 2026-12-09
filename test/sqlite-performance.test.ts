@@ -18,6 +18,26 @@ describe('SQLite execution budgets and SQL parity', () => {
     expect(prepare.mock.calls.some(([sql]) => /SELECT.*ORDER BY.*LIMIT/is.test(sql))).toBe(true);
   });
 
+  it('uses a full index ordering for tied recent timestamps and hydrates only the limit', async () => {
+    backend = openSqlite(':memory:');
+    const collection = backend.col.audit as any;
+    // Simulate the ascending managed index produced by older revisions.
+    collection.db.exec("ALTER TABLE audit_logs ADD COLUMN created_at TEXT GENERATED ALWAYS AS (json_extract(doc, '$.created_at')) VIRTUAL");
+    collection.db.exec('CREATE INDEX idx_audit_logs_created_at ON audit_logs(created_at)');
+    await collection.createIndex({ created_at: -1 });
+    for (let i = 0; i < 500; i++) await collection.insertOne({ created_at: new Date(0), position: i });
+    const hydrate = vi.spyOn(collection, 'hydrate');
+    const prepare = vi.spyOn(Database.prototype, 'prepare');
+    const rows = await collection.find().sort({ created_at: -1 }).limit(3).toArray();
+    expect(rows.map((r: any) => r.position)).toEqual([0, 1, 2]);
+    expect(hydrate).toHaveBeenCalledTimes(3);
+    const sql = prepare.mock.calls.find(([text]) => /SELECT id,.*FROM audit_logs.*ORDER BY.*LIMIT/is.test(text))![0];
+    const plan = collection.db.prepare('EXPLAIN QUERY PLAN ' + sql).all();
+    expect(plan.some((row: any) => /USING INDEX/.test(row.detail))).toBe(true);
+    expect(plan.some((row: any) => /TEMP B-TREE/.test(row.detail))).toBe(false);
+    expect(collection.db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_audit_logs_created_at'").get()).toBeUndefined();
+  });
+
   it('limits findOne at the database instead of loading every match', async () => {
     backend = openSqlite(':memory:');
     await backend.col.users.insertOne({ email: 'first@example.test', status: 'active' });
@@ -49,7 +69,8 @@ describe('SQLite execution budgets and SQL parity', () => {
     await backend.col.usageDaily.insertOne({ user_id: uid, app_key: 'a', day: '2026-12-09', last_at: new Date('2026-12-09T12:00:00Z') });
     const prepare = vi.spyOn(Database.prototype, 'prepare');
     const rows = await backend.col.usageDaily.aggregate([{ $match: { day: { $gte: '2026-12-01' } } }, { $group: { _id: '$user_id', count: { $sum: 1 }, last: { $max: '$last_at' } } }, { $sort: { count: -1 } }, { $limit: 1 }]).toArray();
-    expect(String(rows[0]._id)).toBe(String(uid));
+    expect(rows[0]._id).toBeInstanceOf(ObjectId);
+    expect(rows[0]._id.equals(uid)).toBe(true);
     expect(rows[0].count).toBe(2);
     expect(new Date(rows[0].last).toISOString()).toBe('2026-12-09T12:00:00.000Z');
     expect(prepare.mock.calls.some(([sql]) => /GROUP BY/is.test(sql))).toBe(true);

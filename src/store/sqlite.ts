@@ -58,6 +58,7 @@ class SqliteCollection<T> implements ICollection<T> {
   private hydrate(raw: string): Doc {
     const doc = reviveDates(JSON.parse(raw)) as Doc;
     if (this.idType === 'objectId' && typeof doc._id === 'string') doc._id = new ObjectId(doc._id);
+    if (['sessions', 'usage_daily', 'api_keys'].includes(this.table) && typeof doc.user_id === 'string' && ObjectId.isValid(doc.user_id)) doc.user_id = new ObjectId(doc.user_id);
     return doc;
   }
 
@@ -177,7 +178,9 @@ class SqliteCollection<T> implements ICollection<T> {
   // --- aggregate (subset: $match, $group, $sort, $limit) -------------------
 
   aggregate<R = any>(pipeline: any[]): AggCursor<R> {
-    const grouped = sqlAggregate(this.db, this.table, this.gcols, pipeline);
+    const objectIdFields = new Set(this.idType === 'objectId' ? ['_id'] : []);
+    if (['sessions', 'usage_daily', 'api_keys'].includes(this.table)) objectIdFields.add('user_id');
+    const grouped = sqlAggregate(this.db, this.table, this.gcols, pipeline, objectIdFields);
     if (grouped) return { toArray: async () => grouped.map((row) => reviveDates(row)) as R[] };
     const first = pipeline[0];
     let rows: Doc[] =
@@ -217,9 +220,16 @@ class SqliteCollection<T> implements ICollection<T> {
       }
       this.gcols.add(f);
     }
-    const name = `idx_${this.table}_${fields.join('_')}`;
-    const cols = fields.map((f) => `"${f}"`).join(',');
-    this.db.exec(`CREATE ${options.unique ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS ${name} ON ${this.table}(${cols})`);
+    const legacy = `idx_${this.table}_${fields.join('_')}`;
+    const name = `idx_${this.table}_${fields.map((f) => `${f}_${spec[f] === -1 ? 'desc' : 'asc'}`).join('_')}${options.unique ? '_unique' : ''}`;
+    const cols = fields.map((f) => `"${f}" ${spec[f] === -1 ? 'DESC' : 'ASC'}`).join(',');
+    this.db.transaction(() => {
+      this.db.exec(`CREATE ${options.unique ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS ${name} ON ${this.table}(${cols})`);
+      // Migrate our older directionless index, but never drop a stronger unique
+      // constraint merely because a caller requested a non-unique index.
+      const previous = (this.db.prepare(`PRAGMA index_list(${this.table})`).all() as { name: string; unique: number }[]).find((index) => index.name === legacy);
+      if (previous && Boolean(previous.unique) === Boolean(options.unique)) this.db.exec(`DROP INDEX ${legacy}`);
+    })();
     return name;
   }
 

@@ -77,7 +77,7 @@ export function sqlProjection(projection: Record<string, 0 | 1> | undefined): st
 }
 
 // Common usage pipelines execute in SQLite rather than hydrating the raw history.
-export function sqlAggregate(db: Database.Database, table: string, columns: Set<string>, pipeline: any[]): any[] | null {
+export function sqlAggregate(db: Database.Database, table: string, columns: Set<string>, pipeline: any[], objectIdFields = new Set<string>()): any[] | null {
   let i = 0;
   const filter = pipeline[0]?.$match ? compileFilter(pipeline[i++].$match, columns) : { where: '1', params: [], exact: true };
   if (!filter.exact || !pipeline[i]?.$group) return null;
@@ -112,5 +112,20 @@ export function sqlAggregate(db: Database.Database, table: string, columns: Set<
   if (i !== pipeline.length) return null;
   const rows = db.prepare(`SELECT ${select.join(',')} FROM ${table} WHERE ${filter.where} GROUP BY ${id}${tail}`).all(...filter.params) as any[];
   if (group._id && typeof group._id === 'object') for (const row of rows) row._id = JSON.parse(row._id);
+  // Decode using the source expression, not the output key or a hex-string guess:
+  // app keys can themselves be 24-character hex strings and must stay strings.
+  const revive = (value: any, expr: any): any => {
+    if (typeof expr === 'string' && expr.startsWith('$') && objectIdFields.has(expr.slice(1))) {
+      return typeof value === 'string' && ObjectId.isValid(value) ? new ObjectId(value) : value;
+    }
+    if (expr && typeof expr === 'object' && value && typeof value === 'object') {
+      for (const [key, source] of Object.entries(expr)) value[key] = revive(value[key], source);
+    }
+    return value;
+  };
+  for (const row of rows) {
+    row._id = revive(row._id, group._id);
+    for (const [name, acc] of Object.entries(group) as [string, any][]) if (name !== '_id' && acc.$max) row[name] = revive(row[name], acc.$max);
+  }
   return rows;
 }
