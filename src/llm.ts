@@ -143,6 +143,7 @@ function loadRows(sinceDay: string): Promise<Snapshot> {
     const pages: SpendRow[][] = [];
     let rowCount = 0;
     const accept = (j: Record<string, unknown>, page: number) => {
+      if (j.total_is_capped === true) throw new LlmProxyError('Incomplete spend history: provider total is capped');
       if (!Array.isArray(j.data)) throw new LlmProxyError('Incomplete spend history: missing rows');
       rowCount += j.data.length;
       if (rowCount > MAX_SPEND_ROWS) throw new LlmProxyError('Incomplete spend history: row budget exceeded');
@@ -252,14 +253,31 @@ export async function fetchAppLlmDaily(appKey: string, sinceDay: string, loadSin
 export async function fetchUserLlmDaily(email: string, sinceDay: string, loadSinceDay = sinceDay): Promise<LlmDailyRow[] | null> {
   return llmUserConfigured() ? daily(await userIndex(loadSinceDay), email, sinceDay) : null;
 }
-function totals(index: Index, since: string): Map<string, { spend: number; tokens: number }> {
-  const out = new Map<string, { spend: number; tokens: number }>();
-  for (const [key, days] of index) {
-    let spend = 0; let tokens = 0; let present = false;
-    for (const r of days.values()) if (r.day >= since) { present = true; spend += r.spend; tokens += r.totalTokens; }
-    if (present) out.set(key, { spend, tokens });
+type WindowTotals = Map<string, { spend: number; tokens: number }>;
+// Index identity includes the source snapshot, timezone/day and (for apps) alias
+// map version. Weak ownership cannot keep evicted snapshots or aliases alive;
+// each live index retains at most four derived windows, independent of viewers.
+let totalWindows = new WeakMap<Index, Map<string, WindowTotals>>();
+function totals(index: Index, since: string): WindowTotals {
+  let windows = totalWindows.get(index);
+  if (!windows) { windows = new Map(); totalWindows.set(index, windows); }
+  let out = windows.get(since);
+  if (out) {
+    windows.delete(since);
+    windows.set(since, out);
+  } else {
+    out = new Map();
+    for (const [key, days] of index) {
+      let spend = 0; let tokens = 0; let present = false;
+      for (const r of days.values()) if (r.day >= since) { present = true; spend += r.spend; tokens += r.totalTokens; }
+      if (present) out.set(key, { spend, tokens });
+    }
+    windows.set(since, out);
+    if (windows.size > 4) windows.delete(windows.keys().next().value!);
   }
-  return out;
+  // Preserve caller-owned results: mutation must not poison another viewer.
+  // This copies identities only, never walks the underlying daily aggregates.
+  return new Map([...out].map(([key, value]) => [key, { ...value }]));
 }
 export async function fetchAllAppLlmTotals(loadSinceDay: string, windowSinceDay: string): Promise<Map<string, { spend: number; tokens: number }>> {
   return llmConfigured() ? totals(await appIndex(loadSinceDay), windowSinceDay) : new Map();
@@ -285,6 +303,7 @@ export function sumWindow(rows: LlmDailyRow[], sinceDay: string): { spend: numbe
 // Test seam: the module-level caches survive across requests by design, but unit
 // tests need a clean slate between cases.
 export function clearLlmCache(): void {
+  totalWindows = new WeakMap();
   rowWindows.length = 0;
   for (const c of [rowCache, aliasCache]) {
     c.done.clear();
