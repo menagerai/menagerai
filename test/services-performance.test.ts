@@ -19,6 +19,13 @@ describe('service workload budgets', () => {
     expect(update).toHaveBeenCalledTimes(2);
     expect((await h.col.appGroups.find().sort({ position: 1 }).toArray())[9].key).toBe('g10');
   });
+  it('preserves ordering with sparse persisted positions', async () => {
+    await h.col.appGroups.insertOne({ key: 'a', name: 'Zulu', position: 1 });
+    await h.col.appGroups.insertOne({ key: 'b', name: 'Beta', position: 4 });
+    await h.col.appGroups.insertOne({ key: 'c', name: 'Alpha', position: 8 });
+    await moveGroup('c', 'up', 'test');
+    expect((await h.col.appGroups.find().sort({ position: 1, name: 1 }).toArray()).map((g: any) => g.key)).toEqual(['a', 'c', 'b']);
+  });
   it('does not rewrite an unchanged group order', async () => {
     await h.col.appGroups.insertOne({ key: 'one', name: 'One', position: 0 });
     const update = vi.spyOn(h.col.appGroups, 'updateOne');
