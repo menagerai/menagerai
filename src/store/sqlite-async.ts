@@ -45,7 +45,7 @@ export async function openSqliteAsync(file: string): Promise<StoreBackend> {
       } catch (e) { pending.delete(id); reject(e); }
     });
   }
-  const names: (keyof Collections)[] = ['users', 'roles', 'apps', 'appGroups', 'emailRules', 'sessions', 'audit', 'usageDaily', 'apiKeys'];
+  const names: (keyof Collections)[] = ['users', 'roles', 'apps', 'appGroups', 'emailRules', 'sessions', 'audit', 'usageDaily', 'apiKeys', 'importJobs'];
   const col = {} as Collections;
   for (const name of names) {
     const collection: any = {};

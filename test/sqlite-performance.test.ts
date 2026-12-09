@@ -55,6 +55,13 @@ describe('SQLite execution budgets and SQL parity', () => {
     expect(prepare.mock.calls.some(([sql]) => /GROUP BY/is.test(sql))).toBe(true);
   });
 
+  it('preserves boolean/object/null projection values and omits missing fields', async () => {
+    backend = openSqlite(':memory:');
+    await backend.col.users.insertOne({ email: 'typed@example.test', enabled: true, name: null, metadata: { valid: false } });
+    const rows = await backend.col.users.find().project({ enabled: 1, name: 1, metadata: 1, missing: 1, _id: 0 }).toArray();
+    expect(rows).toEqual([{ enabled: true, name: null, metadata: { valid: false } }]);
+  });
+
   it('creates a real indexed expiry path and rejects unsafe field identifiers', async () => {
     backend = openSqlite(':memory:');
     expect(await backend.col.sessions.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 })).not.toBe('ttl-noop');

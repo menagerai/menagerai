@@ -72,7 +72,7 @@ export function sqlProjection(projection: Record<string, 0 | 1> | undefined): st
   if (projection._id !== 0 && !selected.includes('_id')) selected.push('_id');
   let absent = '__projection_absent__';
   while (selected.includes(absent)) absent += '_';
-  const object = `json_object(${selected.map((k) => `'${k}', json_extract(doc, '$.${k}')`).join(',')})`;
+  const object = `json_object(${selected.map((k) => `'${k}', json(doc -> '$.${k}')`).join(',')})`;
   return `json_remove(${object}${selected.map((k) => `, CASE WHEN json_type(doc, '$.${k}') IS NULL THEN '$.${k}' ELSE '$.${absent}' END`).join('')})`;
 }
 

@@ -1,6 +1,7 @@
 import { buildGatewayApp, buildPublicApp } from './app';
 import { config } from './config';
 import { connect } from './db';
+import { startImportWorker } from './services/import-jobs';
 import { ensureDemoApp, ensureSuperadmin } from './bootstrap';
 import { logStartupProblems, runStartupChecks } from './startup';
 import { runDemoStartupChecks } from './demo/startup';
@@ -9,6 +10,7 @@ import { performReset } from './demo/reset';
 
 async function main(): Promise<void> {
   await connect();
+  if (!config.demoMode) startImportWorker();
 
   // Validate env BEFORE any bootstrap writes. Seeding runs only when valid; a
   // misconfigured instance boots but serves the configuration screen and writes

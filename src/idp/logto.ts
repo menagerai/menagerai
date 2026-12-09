@@ -13,7 +13,7 @@ export function createLogtoProvider(cfg: ProviderConfig): IdentityProvider {
   let issuerLoad: ReturnType<typeof Issuer.discover> | null = null;
   const discovery = () => {
     if (!issuerLoad) {
-      issuerLoad = Issuer.discover(`${cfg.endpoint}/oidc`).catch((err) => { issuerLoad = null; throw err; });
+      issuerLoad = deadline(Issuer.discover(`${cfg.endpoint}/oidc`)).catch((err) => { issuerLoad = null; throw err; });
     }
     return issuerLoad;
   };

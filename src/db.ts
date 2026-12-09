@@ -39,6 +39,7 @@ export async function connect(): Promise<void> {
       audit: db.collection('audit_logs'),
       usageDaily: db.collection('usage_daily'),
       apiKeys: db.collection('api_keys'),
+      importJobs: db.collection('import_jobs'),
     } as unknown as Collections;
   } else {
     sqliteBackend = await openSqliteAsync(config.sqlitePath);
@@ -75,6 +76,8 @@ export async function ensureIndexes(): Promise<void> {
   // the admin's "my keys" list.
   await col.apiKeys.createIndex({ token_hash: 1 }, { unique: true });
   await col.apiKeys.createIndex({ user_id: 1 });
+  await col.importJobs.createIndex({ key: 1 }, { unique: true });
+  await col.importJobs.createIndex({ status: 1, created_at: 1 });
 }
 
 export async function close(): Promise<void> {

@@ -1,6 +1,7 @@
 import { z } from './z';
 import { User, ApiKey } from '../types';
 import * as users from '../services/users';
+import * as importJobs from '../services/import-jobs';
 import * as roles from '../services/roles';
 import * as apps from '../services/apps';
 import * as appGroups from '../services/app-groups';
@@ -40,6 +41,17 @@ const KeyParam = z.object({ key: z.string().openapi({ description: 'Resource key
 const RosterRow = z.object({ email: z.string(), name: z.string().optional() });
 
 export const routes: RouteDef[] = [
+  // ---- Import jobs (existing synchronous /users/import remains compatible) ----
+  {
+    method: 'post', path: '/import-jobs', tag: 'Users', summary: 'Start a checkpointed asynchronous roster import',
+    body: z.object({ roster: z.array(RosterRow).max(5000), role: z.string().optional(), auto_rule: z.boolean().optional(), source: z.string().optional(), idempotency_key: z.string().max(200).optional() }),
+    handler: (ctx) => {
+      const b = ctx.body as { roster: { email: string; name?: string }[]; role?: string; auto_rule?: boolean; source?: string; idempotency_key?: string };
+      return importJobs.createImportJob(b.roster.map((r) => ({ email: r.email, name: r.name || '' })), { role: b.role, autoRule: b.auto_rule, source: b.source }, actor(ctx), b.idempotency_key);
+    },
+  },
+  { method: 'get', path: '/import-jobs/:id', tag: 'Users', summary: 'Read import progress and outcomes', params: IdParam, handler: (ctx) => importJobs.getImportJob(ctx.params.id) },
+  { method: 'post', path: '/import-jobs/:id/resume', tag: 'Users', summary: 'Resume an import at a confirmed checkpoint', params: IdParam, handler: (ctx) => importJobs.resumeImportJob(ctx.params.id, actor(ctx)) },
   // ---- Users ----
   {
     method: 'get', path: '/users', tag: 'Users', summary: 'List/search users (max 200)',

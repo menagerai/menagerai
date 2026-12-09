@@ -1,6 +1,7 @@
 import { buildPublicApp } from './app';
 import { config } from './config';
 import { connect } from './db';
+import { startImportWorker } from './services/import-jobs';
 import { ensureDemoApp, ensureSuperadmin } from './bootstrap';
 import { logStartupProblems, runStartupChecks } from './startup';
 
@@ -11,6 +12,7 @@ import { logStartupProblems, runStartupChecks } from './startup';
 // all verification is handled by the isolated verifier.
 async function main(): Promise<void> {
   await connect();
+  if (!config.demoMode) startImportWorker();
 
   // Same preflight-then-gated-seed contract as server-all: validate env + live
   // Logto connections first; only seed when valid, else serve the config screen.

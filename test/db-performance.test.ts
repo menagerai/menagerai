@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => {
   const createIndex = vi.fn(async (_spec: Record<string, number>, _options?: unknown) => 'index');
-  const col = Object.fromEntries(['users','roles','apps','appGroups','emailRules','sessions','audit','usageDaily','apiKeys'].map((k) => [k, { createIndex }]));
+  const col = Object.fromEntries(['users','roles','apps','appGroups','emailRules','sessions','audit','usageDaily','apiKeys','importJobs'].map((k) => [k, { createIndex }]));
   return { col, createIndex, open: vi.fn(async () => ({ col, close: vi.fn() })) };
 });
 vi.mock('../src/config', () => ({ config: { mongoUri: '', sqlitePath: ':memory:' } }));
