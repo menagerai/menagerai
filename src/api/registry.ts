@@ -64,7 +64,7 @@ export const routes: RouteDef[] = [
   {
     method: 'post', path: '/users/import', tag: 'Users', summary: 'Bulk-provision users from a roster',
     body: z.object({
-      roster: z.array(RosterRow),
+      roster: z.array(RosterRow).max(5000),
       role: z.string().optional().openapi({ description: 'Optional ext_* role to assign' }),
       auto_rule: z.boolean().optional().openapi({ description: 'Auto-create exact email-allow rules' }),
       source: z.string().optional().openapi({ description: 'Provenance label for auto-created rules' }),

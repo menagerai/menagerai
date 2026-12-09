@@ -2,6 +2,7 @@ import { col } from '../db';
 import { audit } from '../audit';
 import { validKey } from '../admin-logic';
 import { AppGroup } from '../types';
+import { mapBounded } from '../concurrency';
 import { ApiError, NotFoundError } from './errors';
 
 // App groups are display-only folders for the portal launcher. Nothing here
@@ -44,9 +45,9 @@ export async function editGroup(key: string, input: { name?: string }, actorId: 
 // Persist `keys` as the new order (positions 0..n-1) and audit the change.
 async function writeOrder(before: string[], keys: string[], actorId: string): Promise<void> {
   const now = new Date();
-  for (let i = 0; i < keys.length; i++) {
-    await col.appGroups.updateOne({ key: keys[i] }, { $set: { position: i, updated_at: now } });
-  }
+  const changed = keys.map((key, position) => ({ key, position })).filter(({ key, position }) => before[position] !== key);
+  if (!changed.length) return;
+  await mapBounded(changed, 4, ({ key, position }) => col.appGroups.updateOne({ key }, { $set: { position, updated_at: now } }));
   await audit({ actor_user_id: actorId, action: 'app_group.reorder', target_type: 'app_group', target_id: '*', before: { keys: before }, after: { keys } });
 }
 

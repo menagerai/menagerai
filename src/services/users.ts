@@ -2,7 +2,8 @@ import { col } from '../db';
 import { audit } from '../audit';
 import { evictUser } from '../decide';
 import { destroyUserSessions } from '../sessions';
-import { emailAllowed, matchEmail } from '../rules';
+import { emailAllowed, compileEmailRules } from '../rules';
+import { mapBounded } from '../concurrency';
 import { getIdentityProvider } from '../idp';
 import { usageDay } from '../usage';
 import { validateOverride, validEmail } from '../admin-logic';
@@ -210,29 +211,32 @@ export async function importRoster(
   opts: { role?: string; autoRule?: boolean; source?: string },
   actorId: string,
 ): Promise<{ counts: ImportCounts; problems: { email: string; reason: string }[]; role: string | null }> {
+  if (!Array.isArray(roster) || roster.length > 5000) throw new ApiError(400, 'flash.importTooManyRows', { max: 5000 });
   const role = String(opts.role || '').trim();
   if (role && (!role.startsWith('ext_') || !(await col.roles.findOne({ key: role })))) {
     throw new ApiError(400, 'flash.importRoleNotExternal');
   }
   const autoRule = Boolean(opts.autoRule);
   const activeRules: EmailAllowRule[] = await col.emailRules.find({ status: 'active' }).toArray();
+  const allow = compileEmailRules(activeRules);
+  const existing = new Set((await col.users.find({ email: { $in: [...new Set(roster.map((r) => r.email))] } }).project({ email: 1 }).toArray()).map((u) => u.email));
   const now = new Date();
   const ruleDescription = ['bulk import', String(opts.source || '').trim(), usageDay(now.getTime())].filter(Boolean).join(' · ');
   const seen = new Set<string>();
   const counts: ImportCounts = { total: roster.length, created: 0, existing: 0, invalid: 0, notAllowed: 0, duplicate: 0, rulesCreated: 0, logtoFailed: 0 };
   const problems: { email: string; reason: string }[] = [];
 
-  for (const { email, name } of roster) {
-    if (!validEmail(email)) { counts.invalid++; problems.push({ email, reason: 'invalid' }); continue; }
-    if (seen.has(email)) { counts.duplicate++; problems.push({ email, reason: 'duplicate' }); continue; }
+  const rowProblems = await mapBounded(roster, 4, async ({ email, name }) => {
+    if (!validEmail(email)) { counts.invalid++; return { email, reason: 'invalid' }; }
+    if (seen.has(email)) { counts.duplicate++; return { email, reason: 'duplicate' }; }
     seen.add(email);
-    if (await col.users.findOne({ email })) { counts.existing++; problems.push({ email, reason: 'exists' }); continue; }
+    if (existing.has(email)) { counts.existing++; return { email, reason: 'exists' }; }
 
-    if (!matchEmail(activeRules, email)) {
-      if (!autoRule) { counts.notAllowed++; problems.push({ email, reason: 'notAllowed' }); continue; }
+    if (!allow.allows(email)) {
+      if (!autoRule) { counts.notAllowed++; return { email, reason: 'notAllowed' }; }
       const rule: EmailAllowRule = { type: 'exact', pattern: email, status: 'active', description: ruleDescription, created_by: actorId, created_at: now };
       await col.emailRules.insertOne(rule);
-      activeRules.push(rule);
+      allow.add(rule);
       counts.rulesCreated++;
     }
 
@@ -255,8 +259,10 @@ export async function importRoster(
       last_synced_to_logto_at: logtoId ? now : null,
     } as User);
     counts.created++;
-    if (logtoFailed) { counts.logtoFailed++; problems.push({ email, reason: 'logtoFailed' }); }
-  }
+    if (logtoFailed) { counts.logtoFailed++; return { email, reason: 'logtoFailed' }; }
+    return null;
+  });
+  problems.push(...rowProblems.filter((p): p is { email: string; reason: string } => p !== null));
 
   await audit({ actor_user_id: actorId, action: 'user.import', target_type: 'user', after: { ...counts, role: role || null, autoRule } });
   return { counts, problems, role: role || null };
