@@ -60,7 +60,7 @@ Your apps enforce access.        (a ForwardAuth gateway injects trusted identity
 
 ## Quickstart
 
-**Runtime requirement:** Node.js **22 or newer** (use a supported LTS release). The supplied Docker image and CI use Node 22; Node 20 is end-of-life and is no longer a supported deployment target.
+**Runtime requirement:** Node.js **22 or newer** (use a supported LTS release). The supplied Docker image and CI use Node 22; Node 20 is end-of-life and is no longer a supported deployment target. MongoDB deployments also require **MongoDB server 4.4 or newer** with the patched driver.
 
 **We strongly recommend [Coolify](https://github.com/coollabsio/coolify)** (open source) to self-host both the Menagerai platform and the vibe-coded apps you put behind it. This documentation is written with Coolify in mind; compatibility with other hosting platforms is untested and therefore not guaranteed.
 

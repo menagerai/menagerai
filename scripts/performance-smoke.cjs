@@ -61,6 +61,17 @@ async function close(server) { if (server) { server.closeAllConnections(); await
     await db.col.roles.updateOne({ key: 'system_admin' }, { $set: { grants: [] } });
     assert.equal((await fetch(verify, { headers })).status, 403);
     assert.equal((await fetch(verify, { headers: { 'X-Forwarded-Uri': '/apps/sample/public', 'X-Forwarded-Method': 'GET', Connection: 'close' } })).status, 200);
+    async function preview(path) {
+      const response = await fetch(base + path, { headers: { Cookie: cookie, Connection: 'close' }, redirect: 'manual' });
+      assert.equal(response.status, 200); assert.equal(response.headers.get('X-Menagerai-Fragment'), 'access-preview');
+      assert.equal(response.headers.get('Cache-Control'), 'no-store'); return response.text();
+    }
+    assert.match(await preview('/admin/users/' + id + '/access-preview'), /sample<\/td><td>—/);
+    await db.col.roles.updateOne({ key: 'system_admin' }, { $set: { grants: [{ app: 'sample' }] } });
+    assert.ok((await preview('/admin/apps/sample/access-preview')).includes('admin@example.test'));
+    await db.col.apps.updateOne({ key: 'sample' }, { $set: { status: 'disabled' } });
+    assert.ok(!(await preview('/admin/apps/sample/access-preview')).includes('admin@example.test'));
+    assert.equal((await fetch(base + '/admin/apps/sample/access-preview', { headers: { Connection: 'close' }, redirect: 'manual' })).status, 401);
     let queryPlan;
     if (process.env.MONGODB_CONN_STR) {
       await db.col.usageDaily.insertMany(Array.from({ length: 5000 }, (_, i) => ({ user_id: new ObjectId(), app_key: 'synthetic-plan', day: i < 4950 ? '2020-01-01' : '2026-12-09', first_at: now, last_at: now })));
