@@ -60,6 +60,8 @@ Your apps enforce access.        (a ForwardAuth gateway injects trusted identity
 
 ## Quickstart
 
+**Runtime requirement:** Node.js **20.19.0 or newer**, including for the SQLite backend; the shared MongoDB/BSON dependency requires this floor. The supplied Docker image uses a supported Node 20 runtime.
+
 **We strongly recommend [Coolify](https://github.com/coollabsio/coolify)** (open source) to self-host both the Menagerai platform and the vibe-coded apps you put behind it. This documentation is written with Coolify in mind; compatibility with other hosting platforms is untested and therefore not guaranteed.
 
 Menagerai delegates authentication to **[Logto](https://github.com/logto-io/logto)** (cloud or self-hosted, open source), so you bring a Logto tenant and hand Menagerai six values. The app boots either way — if anything is missing or unreachable it serves a **configuration screen naming exactly what to fix**, so there is nothing to guess.
@@ -146,6 +148,8 @@ Agent authors can start with the repository's white-label [**Menagerie Managemen
 ## Design, architecture, and app onboarding
 
 The system is documented in depth. These design docs are being published alongside the code and double as the "how to onboard a vibe-coded app in 10 minutes" guide.
+
+For the systemic optimization audit, regression coverage, integration limits and import-job rollout notes, see [performance implementation and verification](docs/performance-results.md).
 
 ## What this is *not*
 

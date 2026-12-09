@@ -1,0 +1,73 @@
+/* Synthetic, offline HTTP acceptance using the compiled production modules. */
+const assert = require('node:assert/strict');
+process.env.SQLITE_PATH = ':memory:';
+if (process.env.MONGODB_CONN_STR) {
+  if (!/^mongodb:\/\/(?:127\.0\.0\.1|localhost|menagerai-perf-mongo)(?::\d+)?\/?$/.test(process.env.MONGODB_CONN_STR)) throw new Error('Smoke tests only admit an isolated local MongoDB');
+  process.env.MONGODB_DB = 'menagerai_performance_test_' + require('node:crypto').randomUUID().replace(/-/g, '');
+}
+process.env.PORTAL_BASE_URL ||= 'http://localhost:3000';
+process.env.COOKIE_SECURE = 'false';
+const { ObjectId } = require('mongodb');
+const db = require('../dist/db');
+const { buildPublicApp, buildGatewayApp } = require('../dist/app');
+const { createSession } = require('../dist/sessions');
+const { performance } = require('node:perf_hooks');
+async function listen(app) { return new Promise((resolve) => { const server = app.listen(0, '127.0.0.1', () => resolve(server)); }); }
+async function close(server) { if (server) { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); } }
+(async () => {
+  let web, gateway;
+  try {
+    await db.connect();
+    const id = new ObjectId(), now = new Date();
+    const user = { _id: id, email: 'admin@example.test', name: 'Synthetic administrator', status: 'active', source: 'manual', roles: ['system_admin'], app_overrides: [], created_at: now, updated_at: now };
+    await db.col.users.insertOne(user);
+    await db.col.roles.insertOne({ key: 'system_admin', name: 'Admin', grants: [{ app: 'sample' }], created_at: now, updated_at: now });
+    await db.col.apps.insertOne({ key: 'sample', name: 'Sample', status: 'active', auth_mode: 'proxy', public_paths: [{ method: 'GET', pattern: '/public' }], proxy_secret: 'synthetic-only', created_at: now, updated_at: now });
+    await db.col.emailRules.insertOne({ type: 'domain', pattern: 'example.test', status: 'active', created_at: now });
+    const sid = await createSession(user), cookie = 'menagerai_session=' + sid;
+    web = await listen(buildPublicApp({ mountGateway: false, startup: { ok: true, problems: [], checkedAt: now } }));
+    gateway = await listen(buildGatewayApp());
+    const base = 'http://127.0.0.1:' + web.address().port;
+    const verify = 'http://127.0.0.1:' + gateway.address().port + '/gateway/verify';
+    const timings = {};
+    async function get(path) {
+      const start = performance.now();
+      const response = await fetch(base + path, { headers: { Cookie: cookie, Connection: 'close' }, redirect: 'manual' });
+      assert.equal(response.status, 200, path);
+      const text = await response.text(); assert.ok(text.length > 0);
+      timings[path] = Math.round((performance.now() - start) * 100) / 100;
+    }
+    for (const path of ['/', '/admin/users/' + id, '/admin/apps/sample', '/admin/dashboard', '/admin/app-groups']) await get(path);
+    const saved = await fetch(base + '/admin/users/' + id + '/profile', { method: 'POST', headers: { Cookie: cookie, 'X-Menagerai-Enhance': '1', 'Content-Type': 'application/x-www-form-urlencoded', Connection: 'close' }, body: 'name=Updated&department=Testing', redirect: 'manual' });
+    assert.equal(saved.status, 200); assert.equal((await saved.json()).ok, true);
+    assert.equal((await db.col.users.findOne({ _id: id })).name, 'Updated');
+    const form = new FormData(); form.set('file', new Blob(['email,name\nnew@example.test,New\n'], { type: 'text/csv' }), 'synthetic.csv');
+    const queued = await fetch(base + '/admin/users/import', { method: 'POST', headers: { Cookie: cookie, 'X-Menagerai-Enhance': '1', 'Idempotency-Key': 'smoke-import', Connection: 'close' }, body: form });
+    assert.equal(queued.status, 202);
+    const job = await queued.json(); let done;
+    for (let i = 0; i < 100; i++) {
+      const response = await fetch(base + '/admin/import-jobs/' + job.id, { headers: { Cookie: cookie, Connection: 'close' } });
+      assert.equal(response.status, 200); done = await response.json();
+      if (done.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(done.status, 'succeeded'); assert.equal(done.processed, 1);
+    assert.equal((await db.col.users.findOne({ email: 'new@example.test' })).status, 'active');
+    const headers = { Cookie: cookie, 'X-Forwarded-Uri': '/apps/sample/private', 'X-Forwarded-Method': 'GET', Accept: 'application/json', Connection: 'close' };
+    assert.equal((await fetch(verify, { headers })).status, 200);
+    await db.col.roles.updateOne({ key: 'system_admin' }, { $set: { grants: [] } });
+    assert.equal((await fetch(verify, { headers })).status, 403);
+    assert.equal((await fetch(verify, { headers: { 'X-Forwarded-Uri': '/apps/sample/public', 'X-Forwarded-Method': 'GET', Connection: 'close' } })).status, 200);
+    let queryPlan;
+    if (process.env.MONGODB_CONN_STR) {
+      await db.col.usageDaily.insertMany(Array.from({ length: 5000 }, (_, i) => ({ user_id: new ObjectId(), app_key: 'synthetic-plan', day: i < 4950 ? '2020-01-01' : '2026-12-09', first_at: now, last_at: now })));
+      const explain = await db.col.usageDaily.aggregate([{ $match: { day: { $gte: '2026-12-01' } } }, { $group: { _id: '$app_key', active: { $sum: 1 } } }]).explain('executionStats');
+      const indexes = new Set();
+      function scan(value) { if (!value || typeof value !== 'object') return; if (value.indexName) indexes.add(value.indexName); Object.values(value).forEach(scan); }
+      scan(explain);
+      assert.ok(indexes.has('day_1'), 'global date ranking must use the day-leading index');
+      queryPlan = { global_date_index: 'day_1', synthetic_history_rows: 5000 };
+    }
+    console.log(JSON.stringify({ backend: process.env.MONGODB_CONN_STR ? 'mongodb' : 'sqlite-worker', runtime: process.version, synthetic: true, assertions: 'pages, no-redirect save, async CSV import, grant revoke, public bypass', timings_ms: timings, query_plan: queryPlan }));
+  } finally { await close(web); await close(gateway); await db.close(); }
+})().catch((err) => { console.error(err); process.exitCode = 1; });
