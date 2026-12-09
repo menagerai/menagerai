@@ -1,6 +1,7 @@
 import { buildPublicApp } from './app';
 import { config } from './config';
-import { connect } from './db';
+import { connect, close } from './db';
+import { installShutdown } from './shutdown';
 import { startImportWorker } from './services/import-jobs';
 import { ensureDemoApp, ensureSuperadmin } from './bootstrap';
 import { logStartupProblems, runStartupChecks } from './startup';
@@ -12,7 +13,6 @@ import { logStartupProblems, runStartupChecks } from './startup';
 // all verification is handled by the isolated verifier.
 async function main(): Promise<void> {
   await connect();
-  if (!config.demoMode) startImportWorker();
 
   // Same preflight-then-gated-seed contract as server-all: validate env + live
   // Logto connections first; only seed when valid, else serve the config screen.
@@ -24,12 +24,13 @@ async function main(): Promise<void> {
     logStartupProblems(startup);
   }
 
-  buildPublicApp({ mountGateway: config.gatewayPublic, startup }).listen(config.port, () => {
+  const publicServer = buildPublicApp({ mountGateway: config.gatewayPublic, startup }).listen(config.port, () => {
     console.log(`menagerai web listening on :${config.port} (base ${config.baseUrl})`);
     if (config.gatewayPublic) {
       console.log('  WARNING: GATEWAY_PUBLIC=true — verify is also mounted on the web app; set it false for the isolated end-state');
     }
   });
+  installShutdown({ servers: [publicServer], closeStore: close, stopWorker: config.demoMode ? undefined : startImportWorker() });
 }
 
 main().catch((err) => {

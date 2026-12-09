@@ -11,7 +11,7 @@ export interface ImportJob {
   active_chunk: boolean;
   lease_until: Date | null;
   lease_owner?: string;
-  result: { counts: Record<string, number>; problems: { email: string; reason: string }[]; role: string | null };
+  result: { counts: Record<string, number>; problems: { email: string; reason: string }[]; role: string | null; outcomes?: { email: string; status: string; userId?: string; idpUserId?: string }[] };
   error?: string;
   created_at: Date;
   updated_at: Date;

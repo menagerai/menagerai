@@ -18,6 +18,7 @@ services:
     # Once a published image exists you can swap the build for, e.g.:
     #   image: ghcr.io/menagerai/menagerai:latest
     restart: unless-stopped
+    stop_grace_period: 40s
     env_file: .env
     ports:
       - "${PORT:-3000}:3000"

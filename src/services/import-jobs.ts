@@ -7,6 +7,7 @@ import { importRoster } from './users';
 import { ApiError, NotFoundError } from './errors';
 
 const inflight = new Map<string, Promise<void>>();
+let admissionStopped = false;
 const MAX_ACTIVE = 2, CHUNK_SIZE = 25, LEASE_MS = 15 * 60_000, RUN_MS = 5 * 60_000;
 const digest = (s: string) => createHash('sha256').update(s).digest('hex');
 function publicJob(job: ImportJob) {
@@ -19,7 +20,7 @@ async function resolve(id: string): Promise<ImportJob> {
   return job;
 }
 function kick(id: string): void {
-  if (inflight.has(id) || inflight.size >= MAX_ACTIVE) return;
+  if (admissionStopped || inflight.has(id) || inflight.size >= MAX_ACTIVE) return;
   const work = Promise.resolve().then(() => execute(id)).catch(() => {
     // Persisted lease/active-chunk state remains the recovery authority if even
     // error persistence fails. Never log private rosters or provider responses.
@@ -39,7 +40,7 @@ async function execute(id: string): Promise<void> {
     while (job.processed < job.roster.length) {
       const admin = ObjectId.isValid(job.actor_user_id) && await col.users.findOne({ _id: new ObjectId(job.actor_user_id) });
       if (!admin || admin.status !== 'active' || !admin.roles?.includes('system_admin')) throw new Error('Job owner is no longer an administrator');
-      if (Date.now() - began >= RUN_MS) {
+      if (admissionStopped || Date.now() - began >= RUN_MS) {
         await col.importJobs.updateOne(filter, { $set: { status: 'paused', lease_until: null, updated_at: new Date() } });
         return;
       }
@@ -50,13 +51,18 @@ async function execute(id: string): Promise<void> {
       const chunk = job.roster.slice(job.processed, job.processed + CHUNK_SIZE);
       const duplicates = chunk.filter((r, i) => validEmail(r.email) && firstIndex.get(r.email)! < job.processed + i);
       const unique = chunk.filter((r, i) => !validEmail(r.email) || firstIndex.get(r.email) === job.processed + i);
-      const result = await importRoster(unique, job.options, job.actor_user_id);
+      const result = await importRoster(unique, { ...job.options, durable: true }, job.actor_user_id);
       result.counts.total += duplicates.length;
       result.counts.duplicate += duplicates.length;
       result.problems.push(...duplicates.map((r) => ({ email: r.email, reason: 'duplicate' })));
       for (const [key, value] of Object.entries(result.counts)) job.result.counts[key] = (job.result.counts[key] || 0) + value;
       job.result.problems.push(...result.problems);
       job.result.role = result.role;
+      if (result.outcomes?.length) (job.result.outcomes ??= []).push(...result.outcomes);
+      if (result.uncertain) {
+        await col.importJobs.updateOne(filter, { $set: { result: job.result, status: 'needs_review', error: 'Provisioning outcome is uncertain. Reconcile recorded outcomes with local and identity-provider users; automatic replay is disabled.', lease_until: null, updated_at: new Date() } });
+        return;
+      }
       job.processed += chunk.length;
       const saved = await col.importJobs.updateOne(filter, { $set: { processed: job.processed, result: job.result, active_chunk: false, lease_until: new Date(Date.now() + LEASE_MS), updated_at: new Date() } });
       if (!saved.matchedCount) return;
@@ -110,12 +116,19 @@ export async function resumeImportJob(id: string, actorId: string) {
 }
 
 export function startImportWorker(): () => Promise<void> {
-  let ticking = false;
+  admissionStopped = false;
+  let polling: Promise<void> | undefined;
   const timer = setInterval(() => {
-    if (ticking || inflight.size >= MAX_ACTIVE) return;
-    ticking = true;
-    void col.importJobs.find({ status: 'queued' }).sort({ created_at: 1 }).limit(MAX_ACTIVE).toArray().then((jobs) => { jobs.forEach((job) => kick(String(job._id))); }).catch(() => { console.error('Import queue unavailable'); }).finally(() => { ticking = false; });
+    if (admissionStopped || polling || inflight.size >= MAX_ACTIVE) return;
+    polling = col.importJobs.find({ status: 'queued' }).sort({ created_at: 1 }).limit(MAX_ACTIVE).toArray().then((jobs) => {
+      if (!admissionStopped) jobs.forEach((job) => kick(String(job._id)));
+    }).catch(() => { console.error('Import queue unavailable'); }).finally(() => { polling = undefined; });
   }, 5000);
   timer.unref();
-  return async () => { clearInterval(timer); await Promise.all([...inflight.values()]); };
+  return async () => {
+    admissionStopped = true; // synchronous fence, including request-triggered kicks
+    clearInterval(timer);
+    await polling;
+    await Promise.all([...inflight.values()]);
+  };
 }

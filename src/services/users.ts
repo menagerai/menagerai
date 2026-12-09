@@ -208,9 +208,9 @@ export interface ImportCounts {
 // `autoRule` is set. Non-fatal per-row failures are tallied, never thrown.
 export async function importRoster(
   roster: { email: string; name: string }[],
-  opts: { role?: string; autoRule?: boolean; source?: string },
+  opts: { role?: string; autoRule?: boolean; source?: string; durable?: boolean },
   actorId: string,
-): Promise<{ counts: ImportCounts; problems: { email: string; reason: string }[]; role: string | null }> {
+): Promise<{ counts: ImportCounts; problems: { email: string; reason: string }[]; role: string | null; uncertain?: boolean; outcomes?: { email: string; status: string; userId?: string; idpUserId?: string }[] }> {
   if (!Array.isArray(roster) || roster.length > 5000) throw new ApiError(400, 'flash.importTooManyRows', { max: 5000 });
   const role = String(opts.role || '').trim();
   if (role && (!role.startsWith('ext_') || !(await col.roles.findOne({ key: role })))) {
@@ -226,7 +226,10 @@ export async function importRoster(
   const counts: ImportCounts = { total: roster.length, created: 0, existing: 0, invalid: 0, notAllowed: 0, duplicate: 0, rulesCreated: 0, logtoFailed: 0 };
   const problems: { email: string; reason: string }[] = [];
 
+  let uncertain = false;
+  const outcomes: { email: string; status: string; userId?: string; idpUserId?: string }[] = [];
   const rowProblems = await mapBounded(roster, 4, async ({ email, name }) => {
+    if (uncertain) return null; // drain admitted siblings, but admit no new rows
     if (!validEmail(email)) { counts.invalid++; return { email, reason: 'invalid' }; }
     if (seen.has(email)) { counts.duplicate++; return { email, reason: 'duplicate' }; }
     seen.add(email);
@@ -248,22 +251,39 @@ export async function importRoster(
         const created = await prov.createUser({ email, name: name || undefined });
         logtoId = created.id;
       } catch (err) {
+        // Generic provider failures cannot prove a remote create did not commit.
+        // Local validation above is definite; externally effectful failures are not.
+        if (opts.durable) {
+          uncertain = true;
+          outcomes.push({ email, status: 'provisioning_uncertain' });
+          return { email, reason: 'provisioning_uncertain' };
+        }
         console.error('idp provision failed (import)', email, err);
         logtoFailed = true;
       }
     }
-    await col.users.insertOne({
-      email, name, department: '', status: 'active', source: 'import',
-      roles: role ? [role] : [], app_overrides: [], logto_user_id: logtoId,
-      created_by: actorId, created_at: now, updated_at: now, last_login_at: null,
-      last_synced_to_logto_at: logtoId ? now : null,
-    } as User);
+    let userId: string;
+    try {
+      const inserted = await col.users.insertOne({
+        email, name, department: '', status: 'active', source: 'import',
+        roles: role ? [role] : [], app_overrides: [], logto_user_id: logtoId,
+        created_by: actorId, created_at: now, updated_at: now, last_login_at: null,
+        last_synced_to_logto_at: logtoId ? now : null,
+      } as User);
+      userId = String(inserted.insertedId);
+    } catch (err) {
+      if (!opts.durable) throw err;
+      uncertain = true;
+      outcomes.push({ email, status: 'local_write_uncertain', ...(logtoId ? { idpUserId: logtoId } : {}) });
+      return { email, reason: 'local_write_uncertain' };
+    }
     counts.created++;
+    if (opts.durable) outcomes.push({ email, status: 'created', userId, ...(logtoId ? { idpUserId: logtoId } : {}) });
     if (logtoFailed) { counts.logtoFailed++; return { email, reason: 'logtoFailed' }; }
     return null;
   });
   problems.push(...rowProblems.filter((p): p is { email: string; reason: string } => p !== null));
 
   await audit({ actor_user_id: actorId, action: 'user.import', target_type: 'user', after: { ...counts, role: role || null, autoRule } });
-  return { counts, problems, role: role || null };
+  return { counts, problems, role: role || null, ...(opts.durable ? { uncertain, outcomes } : {}) };
 }
