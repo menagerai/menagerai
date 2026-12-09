@@ -58,6 +58,21 @@ async function close(server) { if (server) { server.closeAllConnections(); await
     assert.equal((await db.col.users.findOne({ email: 'new@example.test' })).status, 'active');
     const headers = { Cookie: cookie, 'X-Forwarded-Uri': '/apps/sample/private', 'X-Forwarded-Method': 'GET', Accept: 'application/json', Connection: 'close' };
     assert.equal((await fetch(verify, { headers })).status, 200);
+    const jobs = require('../dist/services/import-jobs');
+    // Retry an already imported identity: this probes job option serialization,
+    // not the legacy sparse-unique constraint on multiple unlinked IdP IDs.
+    const optionalRoster = [{ email: 'new@example.test', name: 'New' }];
+    const optionalOptions = { role: undefined, autoRule: undefined, source: undefined };
+    const firstRetry = await jobs.createImportJob(optionalRoster, optionalOptions, String(id), 'synthetic-optional-retry');
+    assert.equal((await jobs.createImportJob(optionalRoster, optionalOptions, String(id), 'synthetic-optional-retry')).id, firstRetry.id);
+    for (let n = 0; n < 100; n++) {
+      const job = await jobs.getImportJob(firstRetry.id);
+      if (job.status === 'succeeded') break;
+      assert.ok(['queued', 'running'].includes(job.status));
+      if (n === 99) throw new Error('Optional import did not finish');
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal((await jobs.createImportJob(optionalRoster, {}, String(id), 'synthetic-optional-retry')).id, firstRetry.id);
     await db.col.roles.updateOne({ key: 'system_admin' }, { $set: { grants: [] } });
     assert.equal((await fetch(verify, { headers })).status, 403);
     assert.equal((await fetch(verify, { headers: { 'X-Forwarded-Uri': '/apps/sample/public', 'X-Forwarded-Method': 'GET', Connection: 'close' } })).status, 200);

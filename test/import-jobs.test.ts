@@ -4,7 +4,7 @@ import type { StoreBackend } from '../src/store/types';
 const h = vi.hoisted(() => ({ col: {} as any, run: vi.fn() }));
 vi.mock('../src/db', () => ({ get col() { return h.col; } }));
 vi.mock('../src/services/users', () => ({ importRoster: h.run }));
-import { ObjectId } from 'mongodb';
+import { BSON, ObjectId } from 'mongodb';
 import { createImportJob, getImportJob, resumeImportJob } from '../src/services/import-jobs';
 const actor = new ObjectId().toHexString();
 let backend: StoreBackend;
@@ -24,6 +24,29 @@ describe('persistent import jobs', () => {
     expect(done.status).toBe('succeeded');
     expect(done.processed).toBe(1);
     expect((done as any).roster).toBeUndefined();
+    expect(h.run).toHaveBeenCalledTimes(1);
+  });
+  it('reuses omitted options after the actual driver codec stores undefined as null', async () => {
+    const roster = [{ email: 'one@example.test', name: '' }];
+    const options = { role: undefined, autoRule: false, source: undefined };
+    const first = await createImportJob(roster, options, actor, 'optional-retry');
+    await terminal(first.id);
+    const stored = await h.col.importJobs.findOne({ _id: new ObjectId(first.id) });
+    const persisted = BSON.deserialize(BSON.serialize(options, { ignoreUndefined: false }));
+    await h.col.importJobs.updateOne({ _id: stored._id }, { $set: { options: persisted } });
+    expect((await createImportJob(roster, options, actor, 'optional-retry')).id).toBe(first.id);
+    expect(h.run).toHaveBeenCalledTimes(1);
+    await expect(createImportJob(roster, { autoRule: true }, actor, 'optional-retry')).rejects.toMatchObject({ status: 409 });
+  });
+  it('recovers an insert acknowledgement loss with backend-normalized optional fields', async () => {
+    const original = h.col.importJobs.insertOne.bind(h.col.importJobs);
+    const insert = vi.spyOn(h.col.importJobs, 'insertOne').mockImplementationOnce(async (job: any) => {
+      await original({ ...job, options: BSON.deserialize(BSON.serialize(job.options, { ignoreUndefined: false })) });
+      throw new Error('Synthetic lost insert acknowledgement');
+    });
+    const first = await createImportJob([{ email: 'one@example.test', name: '' }], { role: undefined, autoRule: undefined, source: undefined }, actor, 'lost-ack');
+    insert.mockRestore();
+    expect((await terminal(first.id)).status).toBe('succeeded');
     expect(h.run).toHaveBeenCalledTimes(1);
   });
   it('counts duplicates across chunk boundaries without provisioning twice', async () => {

@@ -86,7 +86,18 @@ async function admitImportMutation<T>(work: () => Promise<T>): Promise<T> {
 export async function createImportJob(roster: { email: string; name: string }[], options: ImportJob['options'], actorId: string, idempotencyKey: string = randomUUID()) {
   return admitImportMutation(() => createJob(roster, options, actorId, idempotencyKey));
 }
+function canonicalOptions(options: ImportJob['options']): ImportJob['options'] {
+  // The driver serializes undefined option fields as null by default. Treat both
+  // as absent, including older persisted jobs, while preserving explicit false.
+  return {
+    ...(options.role != null ? { role: options.role } : {}),
+    ...(options.autoRule != null ? { autoRule: options.autoRule } : {}),
+    ...(options.source != null ? { source: options.source } : {}),
+  };
+}
+
 async function createJob(roster: { email: string; name: string }[], options: ImportJob['options'], actorId: string, idempotencyKey: string) {
+  options = canonicalOptions(options);
   if (!Array.isArray(roster) || roster.length > 5000) throw new ApiError(400, 'flash.importTooManyRows', { max: 5000 });
   if (idempotencyKey.length > 200) throw new ApiError(400, 'flash.importParseFailed');
   const normalized = roster.map((r) => ({ email: String(r.email || '').trim().toLowerCase(), name: String(r.name || '').trim() }));
@@ -94,7 +105,7 @@ async function createJob(roster: { email: string; name: string }[], options: Imp
   const key = digest(`${actorId}\0${idempotencyKey}`);
   const prior = await col.importJobs.findOne({ key });
   if (prior) {
-    if (JSON.stringify([prior.roster, prior.options]) !== JSON.stringify([normalized, options])) throw new ApiError(409, 'flash.importParseFailed');
+    if (JSON.stringify([prior.roster, canonicalOptions(prior.options)]) !== JSON.stringify([normalized, options])) throw new ApiError(409, 'flash.importParseFailed');
     if (prior.status === 'queued') kick(String(prior._id));
     return publicJob(prior);
   }
@@ -105,7 +116,7 @@ async function createJob(roster: { email: string; name: string }[], options: Imp
     job._id = result.insertedId;
   } catch (err) {
     const existing = await col.importJobs.findOne({ key });
-    if (!existing || JSON.stringify([existing.roster, existing.options]) !== JSON.stringify([normalized, options])) throw err;
+    if (!existing || JSON.stringify([existing.roster, canonicalOptions(existing.options)]) !== JSON.stringify([normalized, options])) throw err;
     return publicJob(existing);
   }
   kick(String(job._id));
