@@ -37,6 +37,14 @@ const ROWS = [
   { startTime: '2026-09-11T09:30:00Z', api_key: 'HASH_B', end_user: 'alice@x.com', user: 'u1', spend: 9.0, total_tokens: 900 },
 ];
 
+// Synthetic non-billable padding makes multi-page fixtures honor the requested
+// 1,000-row page size without changing the identity/spend oracle below.
+function fullPageUnlessLast(data: typeof ROWS, page: number, totalPages: number) {
+  return page >= totalPages ? data : [...data, ...Array(1000 - data.length).fill({
+    startTime: '2026-09-10T00:00:00Z', api_key: '', end_user: '', user: '', spend: 0, total_tokens: 0,
+  })];
+}
+
 function installFetch() {
   const fn = vi.fn(async (url: string, opts: { headers: Record<string, string> }) => {
     // Every call carries the management bearer token.
@@ -48,7 +56,7 @@ function installFetch() {
     if (u.includes('/spend/logs/v2')) {
       const page = Number(new URL(u).searchParams.get('page'));
       const data = page === 1 ? ROWS.slice(0, 2) : ROWS.slice(2, 4);
-      return { ok: true, json: async () => ({ data, page, total_pages: 2 }) } as Response;
+      return { ok: true, json: async () => ({ data: fullPageUnlessLast(data, page, 2), page, total_pages: 2 }) } as Response;
     }
     throw new Error(`unexpected url ${u}`);
   });
@@ -113,7 +121,7 @@ describe('fetchAppLlmDaily', () => {
     const spendUrl = fetchFn.mock.calls.map((c) => String(c[0])).find((u) => u.includes('/spend/logs/v2'))!;
     const params = new URL(spendUrl).searchParams;
     expect(params.get('start_date')).toBe('2026-08-31'); // sinceDay - 1 UTC day
-    expect(params.get('end_date')! > '2026-08-31').toBe(true); // today + 1 UTC day
+    expect(params.get('end_date')! > '2026-08-31').toBe(true); // fixed current UTC timestamp
   });
 
   it('buckets a UTC-evening row into the next local day for a positive-offset timezone', async () => {
@@ -220,7 +228,7 @@ describe('bounded spend-log pagination', () => {
     global.fetch = fn as unknown as typeof fetch;
     const finish = (page: number, capped = false) => pending.get(page)!.resolve({
       ok: true,
-      json: async () => ({ data: [{ ...ROWS[0], end_user: `page-${page}` }], total_pages: totalPages, total_is_capped: capped }),
+      json: async () => ({ data: fullPageUnlessLast([{ ...ROWS[0], end_user: `page-${page}` }], page, totalPages), total_pages: totalPages, total_is_capped: capped }),
     } as Response);
     return { started, pending, finish, signals };
   }
@@ -233,8 +241,8 @@ describe('bounded spend-log pagination', () => {
 
   it.each([
     { total: 8, cap: 1, expected: [1] },
-    { total: 8, cap: 3, expected: [1, 2, 3] },
-    { total: 8, cap: 5, expected: [1, 2, 3, 4, 5] },
+    { total: 8, cap: 3, expected: [1] },
+    { total: 8, cap: 5, expected: [1] },
     { total: 1, cap: 50, expected: [1] },
   ])('honours maxPages=$cap with total_pages=$total', async ({ total, cap, expected }) => {
     cfg.config.llmMaxPages = cap;
@@ -284,7 +292,7 @@ describe('bounded spend-log pagination', () => {
     expect([...(await retried).keys()]).toEqual(['page-1']);
   });
 
-  it('drains aborted siblings of a capped page before shared failure and retry', async () => {
+  it('drains aborted siblings of malformed capped metadata before shared failure and retry', async () => {
     const pages = deferredPages(8);
     const pull = fetchAllUserLlmTotals(SINCE, SINCE);
     const failure = expect(pull).rejects.toThrow(/incomplete.*capped/i);
@@ -311,7 +319,7 @@ describe('bounded spend-log pagination', () => {
     expect([...(await retried).keys()]).toEqual(['page-1']);
   });
 
-  it('discovers page count first, overlaps at most three pages, and preserves page order', async () => {
+  it('bounds ordered read-ahead as well as active fetches to three pages', async () => {
     const pages = deferredPages(7);
     const pull = fetchAllUserLlmTotals(SINCE, SINCE);
     expect(pages.started).toEqual([1]);
@@ -320,14 +328,17 @@ describe('bounded spend-log pagination', () => {
     expect(pages.started).toEqual([1, 2, 3, 4]); // three unresolved requests, not all six
     pages.finish(4);
     await vi.advanceTimersByTimeAsync(0);
-    expect(pages.started).toEqual([1, 2, 3, 4, 5]);
+    expect(pages.started).toEqual([1, 2, 3, 4]);
     pages.finish(3);
     await vi.advanceTimersByTimeAsync(0);
-    expect(pages.started).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(pages.started).toEqual([1, 2, 3, 4]);
+    pages.finish(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pages.started).toEqual([1, 2, 3, 4, 5, 6, 7]);
     pages.finish(6);
     await vi.advanceTimersByTimeAsync(0);
     expect(pages.started).toEqual([1, 2, 3, 4, 5, 6, 7]);
-    for (const page of [7, 5, 2]) pages.finish(page);
+    for (const page of [7, 5]) pages.finish(page);
     expect([...(await pull).keys()]).toEqual([1, 2, 3, 4, 5, 6, 7].map((page) => `page-${page}`));
   });
 });
@@ -339,7 +350,7 @@ describe('pull deadline and cache lifetime', () => {
       const u = String(url);
       const body = u.includes('/key/list')
         ? { keys: KEYS, total_pages: 1 }
-        : { data: ROWS, page: Number(new URL(u).searchParams.get('page')), total_pages: totalPages };
+        : { data: fullPageUnlessLast(ROWS, Number(new URL(u).searchParams.get('page')), totalPages), page: Number(new URL(u).searchParams.get('page')), total_pages: totalPages };
       const t = setTimeout(() => resolve({ ok: true, json: async () => body } as Response), pageMs);
       opts.signal.addEventListener('abort', () => { clearTimeout(t); reject(new Error('aborted')); });
     }));
@@ -376,7 +387,7 @@ describe('pull deadline and cache lifetime', () => {
       return {
         ok: true,
         json: () => new Promise((resolve, reject) => {
-          const timer = setTimeout(() => resolve({ data: ROWS, total_pages: 8 }), page === 1 ? 20_000 : 45_000);
+          const timer = setTimeout(() => resolve({ data: fullPageUnlessLast(ROWS, page, 8), total_pages: 8 }), page === 1 ? 20_000 : 45_000);
           opts.signal.addEventListener('abort', () => {
             clearTimeout(timer);
             aborted.push(Date.now() - startedAt);
@@ -522,13 +533,13 @@ describe('fetchAllAppLlmTotals / fetchAllUserLlmTotals — composite-ranking mat
 });
 
 describe('completeness guards', () => {
-  it.each([1, 2])('rejects provider-capped spend page %s without caching success and retries after backoff', async (cappedPage) => {
+  it.each([1, 2])('rejects malformed capped spend page %s without caching success and retries after backoff', async (cappedPage) => {
     vi.useFakeTimers();
     let capped = true;
     const fetchFn = vi.fn(async (url: string) => {
       if (String(url).includes('/key/list')) return { ok: true, json: async () => ({ keys: KEYS, total_pages: 1 }) } as Response;
       const page = Number(new URL(url).searchParams.get('page'));
-      return { ok: true, json: async () => ({ data: ROWS, total_pages: cappedPage, total_is_capped: capped && page === cappedPage }) } as Response;
+      return { ok: true, json: async () => ({ data: fullPageUnlessLast(ROWS, page, cappedPage), total_pages: cappedPage, total_is_capped: capped && page === cappedPage }) } as Response;
     });
     global.fetch = fetchFn as never;
     try {
@@ -551,7 +562,7 @@ describe('completeness guards', () => {
     try { await expect(fetchAllAppLlmTotals(SINCE, SINCE)).rejects.toThrow(/incomplete/i); }
     finally { cfg.config.llmMaxPages = 50; }
   });
-  it('rejects source row budget overflow even when reported pagination is complete', async () => {
+  it('rejects oversized source pages even when reported pagination is complete', async () => {
     global.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ data: Array(10_001).fill(ROWS[0]), total_pages: 1 }) })) as never;
     await expect(fetchAllUserLlmTotals(SINCE, SINCE)).rejects.toThrow(/incomplete/i);
   });
@@ -591,7 +602,7 @@ describe('derived spend snapshots', () => {
     }));
     global.fetch = vi.fn(async (url: string) => ({ ok: true, json: async () => String(url).includes('/key/list')
       ? { keys: Array.from({ length: 200 }, (_, i) => ({ token: `hash-${i}`, key_alias: `app-${i}` })), total_pages: 1 }
-      : { data, total_pages: 1 } })) as never;
+      : { data: data.slice((Number(new URL(String(url)).searchParams.get('page')) - 1) * 1000, Number(new URL(String(url)).searchParams.get('page')) * 1000), total_pages: 2 } })) as never;
     for (const since of [SINCE, '2026-09-15']) {
       await fetchAllUserLlmTotals(SINCE, since);
       await fetchAllAppLlmTotals(SINCE, since);

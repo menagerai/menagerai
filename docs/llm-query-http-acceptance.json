@@ -1,0 +1,9 @@
+{
+  "label": "Compiled adapter, real loopback HTTP, synthetic 49,900-row fixture; controlled endpoint delay is not production latency",
+  "rows": 49900,
+  "results": [
+    {"strategy":"sliding","controlledDelayMs":0,"spendCalls":50,"aliasCalls":1,"responseBytes":8314732,"returnedRows":49904,"discardedOverlapRows":4,"windows":5,"maxPage":11,"peakSpendRequests":1,"rebasedWindowsAtPeak3":0,"localElapsedMs":1819,"appTotalsExact":true,"endUserTotalsExact":true,"shanghaiDailyExact":true,"warmCalls":0},
+    {"strategy":"forward","controlledDelayMs":200,"spendCalls":50,"aliasCalls":1,"responseBytes":8314099,"returnedRows":49900,"discardedOverlapRows":0,"windows":1,"maxPage":50,"peakSpendRequests":3,"rebasedWindowsAtPeak3":0,"localElapsedMs":10183,"appTotalsExact":true,"endUserTotalsExact":true,"shanghaiDailyExact":true,"warmCalls":0},
+    {"strategy":"sliding","controlledDelayMs":200,"spendCalls":50,"aliasCalls":1,"responseBytes":8314732,"returnedRows":49904,"discardedOverlapRows":4,"windows":5,"maxPage":11,"peakSpendRequests":3,"rebasedWindowsAtPeak3":4,"localElapsedMs":6031,"appTotalsExact":true,"endUserTotalsExact":true,"shanghaiDailyExact":true,"warmCalls":0}
+  ]
+}

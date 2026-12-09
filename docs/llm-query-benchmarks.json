@@ -1,0 +1,1292 @@
+{
+  "label": "SYNTHETIC LOCAL EMULATOR ONLY; no live provider calls",
+  "source": {
+    "path": "litellm/proxy/spend_tracking/spend_management_endpoints.py",
+    "sha256": "14465bde021c82f5847165af20ad1622041bf85e263fba1c6366b2c1b9b2d8cf",
+    "supplied_tag": "v1.112.3, commit 33a09e37dae57e9d8e4ef9e709a4cfb31c41d333",
+    "evidence_lines": "100; 116-126; 2663; 2821-2845; 2955-2956; 2972-2977; 3154-3195; 4935-4942",
+    "cap": 10000,
+    "page_size_max": 1000,
+    "inclusive_bounds": true,
+    "input_bound_precision": "whole seconds",
+    "row_offset_cap": false,
+    "tie_order": "startTime only; emulator stable input order is not a provider guarantee"
+  },
+  "python": "3.14.9",
+  "platform": "Linux-6.8.0-117-generic-x86_64-with-glibc2.39",
+  "repeats": 3,
+  "timing_scope": "strategy, emulator selection, JSON encode/UTF8/decode, deduplication, daily aggregation; excludes fixture/index creation and oracle verification",
+  "byte_scope": "actual compact UTF-8 JSON response bodies; no HTTP/TLS/compression",
+  "fixtures": [
+    {
+      "name": "uniform",
+      "rows": 90000,
+      "horizon_days": 150,
+      "peak_day_rows": 600,
+      "daily_identity_groups": 74871,
+      "missing_identity_rows": 54567
+    },
+    {
+      "name": "skewed",
+      "rows": 49900,
+      "horizon_days": 150,
+      "peak_day_rows": 35099,
+      "daily_identity_groups": 15613,
+      "missing_identity_rows": 30255
+    },
+    {
+      "name": "empty",
+      "rows": 0,
+      "horizon_days": 150,
+      "peak_day_rows": 0,
+      "daily_identity_groups": 0,
+      "missing_identity_rows": 0
+    },
+    {
+      "name": "small",
+      "rows": 37,
+      "horizon_days": 150,
+      "peak_day_rows": 1,
+      "daily_identity_groups": 37,
+      "missing_identity_rows": 24
+    },
+    {
+      "name": "exact",
+      "rows": 10000,
+      "horizon_days": 150,
+      "peak_day_rows": 67,
+      "daily_identity_groups": 10000,
+      "missing_identity_rows": 6063
+    },
+    {
+      "name": "ties",
+      "rows": 12001,
+      "horizon_days": 150,
+      "peak_day_rows": 12001,
+      "daily_identity_groups": 812,
+      "missing_identity_rows": 7278
+    },
+    {
+      "name": "missing_identity",
+      "rows": 15000,
+      "horizon_days": 150,
+      "peak_day_rows": 100,
+      "daily_identity_groups": 15000,
+      "missing_identity_rows": 9093
+    }
+  ],
+  "results": [
+    {
+      "fixture": "uniform",
+      "rows": 90000,
+      "strategy": "fixed_1d",
+      "calls": 150,
+      "response_bytes": 67371273,
+      "local_ms_median": 1895.664,
+      "local_ms_min": 1875.131,
+      "local_ms_max": 2049.328,
+      "returned_rows": 90149,
+      "max_page": 1,
+      "capped_calls": 0,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 150,
+          "response_bytes": 67371273,
+          "local_ms": 2049.327705,
+          "returned_rows": 90149,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 150,
+          "response_bytes": 67371273,
+          "local_ms": 1875.130987,
+          "returned_rows": 90149,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 150,
+          "response_bytes": 67371273,
+          "local_ms": 1895.663686,
+          "returned_rows": 90149,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "uniform",
+      "rows": 90000,
+      "strategy": "fixed_7d",
+      "calls": 107,
+      "response_bytes": 67272548,
+      "local_ms_median": 1915.733,
+      "local_ms_min": 1884.296,
+      "local_ms_max": 1927.789,
+      "returned_rows": 90021,
+      "max_page": 5,
+      "capped_calls": 0,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 107,
+          "response_bytes": 67272548,
+          "local_ms": 1884.295649,
+          "returned_rows": 90021,
+          "max_page": 5,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 107,
+          "response_bytes": 67272548,
+          "local_ms": 1915.733046,
+          "returned_rows": 90021,
+          "max_page": 5,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 107,
+          "response_bytes": 67272548,
+          "local_ms": 1927.789281,
+          "returned_rows": 90021,
+          "max_page": 5,
+          "capped_calls": 0,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "uniform",
+      "rows": 90000,
+      "strategy": "adaptive_bisection",
+      "calls": 111,
+      "response_bytes": 78469805,
+      "local_ms_median": 2121.332,
+      "local_ms_min": 2109.634,
+      "local_ms_max": 2141.625,
+      "returned_rows": 105015,
+      "max_page": 6,
+      "capped_calls": 15,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 111,
+          "response_bytes": 78469805,
+          "local_ms": 2109.633834,
+          "returned_rows": 105015,
+          "max_page": 6,
+          "capped_calls": 15,
+          "oracle_equal": true
+        },
+        {
+          "calls": 111,
+          "response_bytes": 78469805,
+          "local_ms": 2141.624553,
+          "returned_rows": 105015,
+          "max_page": 6,
+          "capped_calls": 15,
+          "oracle_equal": true
+        },
+        {
+          "calls": 111,
+          "response_bytes": 78469805,
+          "local_ms": 2121.331869,
+          "returned_rows": 105015,
+          "max_page": 6,
+          "capped_calls": 15,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "uniform",
+      "rows": 90000,
+      "strategy": "forward_short_page",
+      "calls": 91,
+      "response_bytes": 67255777,
+      "local_ms_median": 1932.974,
+      "local_ms_min": 1899.154,
+      "local_ms_max": 2009.414,
+      "returned_rows": 90000,
+      "max_page": 91,
+      "capped_calls": 91,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 91,
+          "response_bytes": 67255777,
+          "local_ms": 1932.973606,
+          "returned_rows": 90000,
+          "max_page": 91,
+          "capped_calls": 91,
+          "oracle_equal": true
+        },
+        {
+          "calls": 91,
+          "response_bytes": 67255777,
+          "local_ms": 1899.15387,
+          "returned_rows": 90000,
+          "max_page": 91,
+          "capped_calls": 91,
+          "oracle_equal": true
+        },
+        {
+          "calls": 91,
+          "response_bytes": 67255777,
+          "local_ms": 2009.414357,
+          "returned_rows": 90000,
+          "max_page": 91,
+          "capped_calls": 91,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "skewed",
+      "rows": 49900,
+      "strategy": "fixed_1d",
+      "calls": 185,
+      "response_bytes": 37978171,
+      "local_ms_median": 925.251,
+      "local_ms_min": 874.257,
+      "local_ms_max": 959.715,
+      "returned_rows": 49950,
+      "max_page": 36,
+      "capped_calls": 36,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 185,
+          "response_bytes": 37978171,
+          "local_ms": 959.714812,
+          "returned_rows": 49950,
+          "max_page": 36,
+          "capped_calls": 36,
+          "oracle_equal": true
+        },
+        {
+          "calls": 185,
+          "response_bytes": 37978171,
+          "local_ms": 925.251279,
+          "returned_rows": 49950,
+          "max_page": 36,
+          "capped_calls": 36,
+          "oracle_equal": true
+        },
+        {
+          "calls": 185,
+          "response_bytes": 37978171,
+          "local_ms": 874.256635,
+          "returned_rows": 49950,
+          "max_page": 36,
+          "capped_calls": 36,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "skewed",
+      "rows": 49900,
+      "strategy": "fixed_7d",
+      "calls": 57,
+      "response_bytes": 37934870,
+      "local_ms_median": 883.998,
+      "local_ms_min": 865.656,
+      "local_ms_max": 884.945,
+      "returned_rows": 49907,
+      "max_page": 36,
+      "capped_calls": 36,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 57,
+          "response_bytes": 37934870,
+          "local_ms": 865.655746,
+          "returned_rows": 49907,
+          "max_page": 36,
+          "capped_calls": 36,
+          "oracle_equal": true
+        },
+        {
+          "calls": 57,
+          "response_bytes": 37934870,
+          "local_ms": 884.945369,
+          "returned_rows": 49907,
+          "max_page": 36,
+          "capped_calls": 36,
+          "oracle_equal": true
+        },
+        {
+          "calls": 57,
+          "response_bytes": 37934870,
+          "local_ms": 883.997608,
+          "returned_rows": 49907,
+          "max_page": 36,
+          "capped_calls": 36,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "skewed",
+      "rows": 49900,
+      "strategy": "adaptive_bisection",
+      "calls": 68,
+      "response_bytes": 46286188,
+      "local_ms_median": 1076.175,
+      "local_ms_min": 1035.537,
+      "local_ms_max": 1087.199,
+      "returned_rows": 60902,
+      "max_page": 9,
+      "capped_calls": 11,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 68,
+          "response_bytes": 46286188,
+          "local_ms": 1035.536624,
+          "returned_rows": 60902,
+          "max_page": 9,
+          "capped_calls": 11,
+          "oracle_equal": true
+        },
+        {
+          "calls": 68,
+          "response_bytes": 46286188,
+          "local_ms": 1087.198778,
+          "returned_rows": 60902,
+          "max_page": 9,
+          "capped_calls": 11,
+          "oracle_equal": true
+        },
+        {
+          "calls": 68,
+          "response_bytes": 46286188,
+          "local_ms": 1076.175243,
+          "returned_rows": 60902,
+          "max_page": 9,
+          "capped_calls": 11,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "skewed",
+      "rows": 49900,
+      "strategy": "forward_short_page",
+      "calls": 50,
+      "response_bytes": 37929088,
+      "local_ms_median": 908.745,
+      "local_ms_min": 876.7,
+      "local_ms_max": 958.274,
+      "returned_rows": 49900,
+      "max_page": 50,
+      "capped_calls": 50,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 50,
+          "response_bytes": 37929088,
+          "local_ms": 876.700009,
+          "returned_rows": 49900,
+          "max_page": 50,
+          "capped_calls": 50,
+          "oracle_equal": true
+        },
+        {
+          "calls": 50,
+          "response_bytes": 37929088,
+          "local_ms": 958.274081,
+          "returned_rows": 49900,
+          "max_page": 50,
+          "capped_calls": 50,
+          "oracle_equal": true
+        },
+        {
+          "calls": 50,
+          "response_bytes": 37929088,
+          "local_ms": 908.744761,
+          "returned_rows": 49900,
+          "max_page": 50,
+          "capped_calls": 50,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "empty",
+      "rows": 0,
+      "strategy": "fixed_1d",
+      "calls": 150,
+      "response_bytes": 13050,
+      "local_ms_median": 1.307,
+      "local_ms_min": 1.26,
+      "local_ms_max": 1.377,
+      "returned_rows": 0,
+      "max_page": 1,
+      "capped_calls": 0,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 150,
+          "response_bytes": 13050,
+          "local_ms": 1.377128,
+          "returned_rows": 0,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 150,
+          "response_bytes": 13050,
+          "local_ms": 1.307341,
+          "returned_rows": 0,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 150,
+          "response_bytes": 13050,
+          "local_ms": 1.259589,
+          "returned_rows": 0,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "empty",
+      "rows": 0,
+      "strategy": "fixed_7d",
+      "calls": 22,
+      "response_bytes": 1914,
+      "local_ms_median": 0.262,
+      "local_ms_min": 0.244,
+      "local_ms_max": 0.28,
+      "returned_rows": 0,
+      "max_page": 1,
+      "capped_calls": 0,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 22,
+          "response_bytes": 1914,
+          "local_ms": 0.262274,
+          "returned_rows": 0,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 22,
+          "response_bytes": 1914,
+          "local_ms": 0.243757,
+          "returned_rows": 0,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 22,
+          "response_bytes": 1914,
+          "local_ms": 0.279965,
+          "returned_rows": 0,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "empty",
+      "rows": 0,
+      "strategy": "adaptive_bisection",
+      "calls": 1,
+      "response_bytes": 87,
+      "local_ms_median": 0.07,
+      "local_ms_min": 0.05,
+      "local_ms_max": 0.074,
+      "returned_rows": 0,
+      "max_page": 1,
+      "capped_calls": 0,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 1,
+          "response_bytes": 87,
+          "local_ms": 0.069794,
+          "returned_rows": 0,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 1,
+          "response_bytes": 87,
+          "local_ms": 0.074055,
+          "returned_rows": 0,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 1,
+          "response_bytes": 87,
+          "local_ms": 0.04986,
+          "returned_rows": 0,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "empty",
+      "rows": 0,
+      "strategy": "forward_short_page",
+      "calls": 1,
+      "response_bytes": 87,
+      "local_ms_median": 0.051,
+      "local_ms_min": 0.047,
+      "local_ms_max": 0.062,
+      "returned_rows": 0,
+      "max_page": 1,
+      "capped_calls": 0,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 1,
+          "response_bytes": 87,
+          "local_ms": 0.061919,
+          "returned_rows": 0,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 1,
+          "response_bytes": 87,
+          "local_ms": 0.050624,
+          "returned_rows": 0,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 1,
+          "response_bytes": 87,
+          "local_ms": 0.046887,
+          "returned_rows": 0,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "small",
+      "rows": 37,
+      "strategy": "fixed_1d",
+      "calls": 150,
+      "response_bytes": 40946,
+      "local_ms_median": 2.098,
+      "local_ms_min": 1.965,
+      "local_ms_max": 3.521,
+      "returned_rows": 37,
+      "max_page": 1,
+      "capped_calls": 0,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 150,
+          "response_bytes": 40946,
+          "local_ms": 1.965187,
+          "returned_rows": 37,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 150,
+          "response_bytes": 40946,
+          "local_ms": 3.521298,
+          "returned_rows": 37,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 150,
+          "response_bytes": 40946,
+          "local_ms": 2.09814,
+          "returned_rows": 37,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "small",
+      "rows": 37,
+      "strategy": "fixed_7d",
+      "calls": 22,
+      "response_bytes": 29826,
+      "local_ms_median": 0.872,
+      "local_ms_min": 0.87,
+      "local_ms_max": 0.908,
+      "returned_rows": 37,
+      "max_page": 1,
+      "capped_calls": 0,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 22,
+          "response_bytes": 29826,
+          "local_ms": 0.871783,
+          "returned_rows": 37,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 22,
+          "response_bytes": 29826,
+          "local_ms": 0.908007,
+          "returned_rows": 37,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 22,
+          "response_bytes": 29826,
+          "local_ms": 0.870255,
+          "returned_rows": 37,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "small",
+      "rows": 37,
+      "strategy": "adaptive_bisection",
+      "calls": 1,
+      "response_bytes": 28020,
+      "local_ms_median": 0.603,
+      "local_ms_min": 0.599,
+      "local_ms_max": 1.062,
+      "returned_rows": 37,
+      "max_page": 1,
+      "capped_calls": 0,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 1,
+          "response_bytes": 28020,
+          "local_ms": 0.598997,
+          "returned_rows": 37,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 1,
+          "response_bytes": 28020,
+          "local_ms": 0.602571,
+          "returned_rows": 37,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 1,
+          "response_bytes": 28020,
+          "local_ms": 1.062007,
+          "returned_rows": 37,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "small",
+      "rows": 37,
+      "strategy": "forward_short_page",
+      "calls": 1,
+      "response_bytes": 28020,
+      "local_ms_median": 0.576,
+      "local_ms_min": 0.558,
+      "local_ms_max": 0.733,
+      "returned_rows": 37,
+      "max_page": 1,
+      "capped_calls": 0,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 1,
+          "response_bytes": 28020,
+          "local_ms": 0.55847,
+          "returned_rows": 37,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 1,
+          "response_bytes": 28020,
+          "local_ms": 0.575517,
+          "returned_rows": 37,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 1,
+          "response_bytes": 28020,
+          "local_ms": 0.733208,
+          "returned_rows": 37,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "exact",
+      "rows": 10000,
+      "strategy": "fixed_1d",
+      "calls": 150,
+      "response_bytes": 7491419,
+      "local_ms_median": 167.27,
+      "local_ms_min": 160.051,
+      "local_ms_max": 167.62,
+      "returned_rows": 10049,
+      "max_page": 1,
+      "capped_calls": 0,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 150,
+          "response_bytes": 7491419,
+          "local_ms": 160.051184,
+          "returned_rows": 10049,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 150,
+          "response_bytes": 7491419,
+          "local_ms": 167.26976,
+          "returned_rows": 10049,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 150,
+          "response_bytes": 7491419,
+          "local_ms": 167.619589,
+          "returned_rows": 10049,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "exact",
+      "rows": 10000,
+      "strategy": "fixed_7d",
+      "calls": 22,
+      "response_bytes": 7449161,
+      "local_ms_median": 172.011,
+      "local_ms_min": 166.795,
+      "local_ms_max": 177.913,
+      "returned_rows": 10007,
+      "max_page": 1,
+      "capped_calls": 0,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 22,
+          "response_bytes": 7449161,
+          "local_ms": 172.011457,
+          "returned_rows": 10007,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 22,
+          "response_bytes": 7449161,
+          "local_ms": 177.913063,
+          "returned_rows": 10007,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 22,
+          "response_bytes": 7449161,
+          "local_ms": 166.794585,
+          "returned_rows": 10007,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "exact",
+      "rows": 10000,
+      "strategy": "adaptive_bisection",
+      "calls": 10,
+      "response_bytes": 7442962,
+      "local_ms_median": 168.825,
+      "local_ms_min": 168.752,
+      "local_ms_max": 175.531,
+      "returned_rows": 10000,
+      "max_page": 10,
+      "capped_calls": 0,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 10,
+          "response_bytes": 7442962,
+          "local_ms": 168.752129,
+          "returned_rows": 10000,
+          "max_page": 10,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 10,
+          "response_bytes": 7442962,
+          "local_ms": 175.530637,
+          "returned_rows": 10000,
+          "max_page": 10,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 10,
+          "response_bytes": 7442962,
+          "local_ms": 168.825303,
+          "returned_rows": 10000,
+          "max_page": 10,
+          "capped_calls": 0,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "exact",
+      "rows": 10000,
+      "strategy": "forward_short_page",
+      "calls": 11,
+      "response_bytes": 7443055,
+      "local_ms_median": 170.229,
+      "local_ms_min": 169.275,
+      "local_ms_max": 171.612,
+      "returned_rows": 10000,
+      "max_page": 11,
+      "capped_calls": 0,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 11,
+          "response_bytes": 7443055,
+          "local_ms": 170.228538,
+          "returned_rows": 10000,
+          "max_page": 11,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 11,
+          "response_bytes": 7443055,
+          "local_ms": 169.275189,
+          "returned_rows": 10000,
+          "max_page": 11,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 11,
+          "response_bytes": 7443055,
+          "local_ms": 171.612204,
+          "returned_rows": 10000,
+          "max_page": 11,
+          "capped_calls": 0,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "ties",
+      "rows": 12001,
+      "strategy": "fixed_1d",
+      "calls": 162,
+      "response_bytes": 8935565,
+      "local_ms_median": 223.621,
+      "local_ms_min": 211.052,
+      "local_ms_max": 404.66,
+      "returned_rows": 12001,
+      "max_page": 13,
+      "capped_calls": 13,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 162,
+          "response_bytes": 8935565,
+          "local_ms": 223.621244,
+          "returned_rows": 12001,
+          "max_page": 13,
+          "capped_calls": 13,
+          "oracle_equal": true
+        },
+        {
+          "calls": 162,
+          "response_bytes": 8935565,
+          "local_ms": 211.051563,
+          "returned_rows": 12001,
+          "max_page": 13,
+          "capped_calls": 13,
+          "oracle_equal": true
+        },
+        {
+          "calls": 162,
+          "response_bytes": 8935565,
+          "local_ms": 404.660063,
+          "returned_rows": 12001,
+          "max_page": 13,
+          "capped_calls": 13,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "ties",
+      "rows": 12001,
+      "strategy": "fixed_7d",
+      "calls": 34,
+      "response_bytes": 8924429,
+      "local_ms_median": 210.721,
+      "local_ms_min": 206.679,
+      "local_ms_max": 507.883,
+      "returned_rows": 12001,
+      "max_page": 13,
+      "capped_calls": 13,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 34,
+          "response_bytes": 8924429,
+          "local_ms": 210.721393,
+          "returned_rows": 12001,
+          "max_page": 13,
+          "capped_calls": 13,
+          "oracle_equal": true
+        },
+        {
+          "calls": 34,
+          "response_bytes": 8924429,
+          "local_ms": 206.679041,
+          "returned_rows": 12001,
+          "max_page": 13,
+          "capped_calls": 13,
+          "oracle_equal": true
+        },
+        {
+          "calls": 34,
+          "response_bytes": 8924429,
+          "local_ms": 507.883232,
+          "returned_rows": 12001,
+          "max_page": 13,
+          "capped_calls": 13,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "ties",
+      "rows": 12001,
+      "strategy": "adaptive_bisection",
+      "calls": 73,
+      "response_bytes": 35662069,
+      "local_ms_median": 753.535,
+      "local_ms_min": 748.86,
+      "local_ms_max": 1147.791,
+      "returned_rows": 48002,
+      "max_page": 13,
+      "capped_calls": 50,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 73,
+          "response_bytes": 35662069,
+          "local_ms": 748.860164,
+          "returned_rows": 48002,
+          "max_page": 13,
+          "capped_calls": 50,
+          "oracle_equal": true
+        },
+        {
+          "calls": 73,
+          "response_bytes": 35662069,
+          "local_ms": 753.535455,
+          "returned_rows": 48002,
+          "max_page": 13,
+          "capped_calls": 50,
+          "oracle_equal": true
+        },
+        {
+          "calls": 73,
+          "response_bytes": 35662069,
+          "local_ms": 1147.790827,
+          "returned_rows": 48002,
+          "max_page": 13,
+          "capped_calls": 50,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "ties",
+      "rows": 12001,
+      "strategy": "forward_short_page",
+      "calls": 13,
+      "response_bytes": 8922602,
+      "local_ms_median": 203.7,
+      "local_ms_min": 199.921,
+      "local_ms_max": 331.873,
+      "returned_rows": 12001,
+      "max_page": 13,
+      "capped_calls": 13,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 13,
+          "response_bytes": 8922602,
+          "local_ms": 203.699679,
+          "returned_rows": 12001,
+          "max_page": 13,
+          "capped_calls": 13,
+          "oracle_equal": true
+        },
+        {
+          "calls": 13,
+          "response_bytes": 8922602,
+          "local_ms": 199.920716,
+          "returned_rows": 12001,
+          "max_page": 13,
+          "capped_calls": 13,
+          "oracle_equal": true
+        },
+        {
+          "calls": 13,
+          "response_bytes": 8922602,
+          "local_ms": 331.872738,
+          "returned_rows": 12001,
+          "max_page": 13,
+          "capped_calls": 13,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "missing_identity",
+      "rows": 15000,
+      "strategy": "fixed_1d",
+      "calls": 150,
+      "response_bytes": 11458965,
+      "local_ms_median": 252.528,
+      "local_ms_min": 243.901,
+      "local_ms_max": 261.537,
+      "returned_rows": 15149,
+      "max_page": 1,
+      "capped_calls": 0,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 150,
+          "response_bytes": 11458965,
+          "local_ms": 243.901408,
+          "returned_rows": 15149,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 150,
+          "response_bytes": 11458965,
+          "local_ms": 261.536524,
+          "returned_rows": 15149,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 150,
+          "response_bytes": 11458965,
+          "local_ms": 252.527625,
+          "returned_rows": 15149,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "missing_identity",
+      "rows": 15000,
+      "strategy": "fixed_7d",
+      "calls": 22,
+      "response_bytes": 11351308,
+      "local_ms_median": 252.666,
+      "local_ms_min": 252.005,
+      "local_ms_max": 260.082,
+      "returned_rows": 15021,
+      "max_page": 1,
+      "capped_calls": 0,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 22,
+          "response_bytes": 11351308,
+          "local_ms": 252.004634,
+          "returned_rows": 15021,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 22,
+          "response_bytes": 11351308,
+          "local_ms": 260.082152,
+          "returned_rows": 15021,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        },
+        {
+          "calls": 22,
+          "response_bytes": 11351308,
+          "local_ms": 252.665518,
+          "returned_rows": 15021,
+          "max_page": 1,
+          "capped_calls": 0,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "missing_identity",
+      "rows": 15000,
+      "strategy": "adaptive_bisection",
+      "calls": 17,
+      "response_bytes": 12090088,
+      "local_ms_median": 280.284,
+      "local_ms_min": 279.953,
+      "local_ms_max": 280.657,
+      "returned_rows": 16001,
+      "max_page": 8,
+      "capped_calls": 1,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 17,
+          "response_bytes": 12090088,
+          "local_ms": 280.284047,
+          "returned_rows": 16001,
+          "max_page": 8,
+          "capped_calls": 1,
+          "oracle_equal": true
+        },
+        {
+          "calls": 17,
+          "response_bytes": 12090088,
+          "local_ms": 280.656865,
+          "returned_rows": 16001,
+          "max_page": 8,
+          "capped_calls": 1,
+          "oracle_equal": true
+        },
+        {
+          "calls": 17,
+          "response_bytes": 12090088,
+          "local_ms": 279.953165,
+          "returned_rows": 16001,
+          "max_page": 8,
+          "capped_calls": 1,
+          "oracle_equal": true
+        }
+      ]
+    },
+    {
+      "fixture": "missing_identity",
+      "rows": 15000,
+      "strategy": "forward_short_page",
+      "calls": 16,
+      "response_bytes": 11335075,
+      "local_ms_median": 259.385,
+      "local_ms_min": 255.624,
+      "local_ms_max": 279.618,
+      "returned_rows": 15000,
+      "max_page": 16,
+      "capped_calls": 16,
+      "oracle_equal": true,
+      "runs": [
+        {
+          "calls": 16,
+          "response_bytes": 11335075,
+          "local_ms": 279.618285,
+          "returned_rows": 15000,
+          "max_page": 16,
+          "capped_calls": 16,
+          "oracle_equal": true
+        },
+        {
+          "calls": 16,
+          "response_bytes": 11335075,
+          "local_ms": 259.385462,
+          "returned_rows": 15000,
+          "max_page": 16,
+          "capped_calls": 16,
+          "oracle_equal": true
+        },
+        {
+          "calls": 16,
+          "response_bytes": 11335075,
+          "local_ms": 255.62441,
+          "returned_rows": 15000,
+          "max_page": 16,
+          "capped_calls": 16,
+          "oracle_equal": true
+        }
+      ]
+    }
+  ],
+  "adversarial_tie_probe": {
+    "label": "synthetic counterexample, NOT observed gateway behavior",
+    "calls": 13,
+    "source_rows": 12001,
+    "unique_rows": 6007,
+    "missing_rows": 5994,
+    "oracle_equal": false
+  }
+}
