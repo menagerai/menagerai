@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { col } from '../db';
 import { config } from '../config';
 import { audit } from '../audit';
-import { decide } from '../decide';
+import { decideFrom } from '../decide';
 import { flash } from '../flash';
 import { LANG_COOKIE, pickLang } from '../i18n';
 import { requireSession } from '../middleware/auth';
@@ -63,13 +63,14 @@ export function launcherSections(tiles: Tile[], groups: AppGroup[]): Section[] {
 // as before, so a group can never surface an app the user can't reach.
 portalRouter.get('/', requireSession, async (req, res) => {
   const user = req.user!;
-  const [apps, groups] = await Promise.all([
+  const [apps, groups, roles] = await Promise.all([
     col.apps.find({ status: 'active' }).sort({ name: 1 }).toArray(),
     listGroups(),
+    col.roles.find({ key: { $in: user.roles || [] } }).toArray(),
   ]);
   const accessible: Tile[] = [];
   for (const app of apps) {
-    const d = await decide(user, app.key);
+    const d = decideFrom(user, app, roles);
     if (d.allowed) {
       accessible.push({
         key: app.key,

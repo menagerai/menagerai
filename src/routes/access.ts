@@ -1,14 +1,14 @@
 import { Request, Router } from 'express';
 import { col } from '../db';
-import { decide } from '../decide';
+import { decide, decideFrom } from '../decide';
 import { getIdentityProvider } from '../idp';
-import { ttlCache } from '../ttl-cache';
+import { authReadCache } from '../auth-read-cache';
 
 export const accessRouter = Router();
 
 // Small cache so repeated checks for the same token don't hit Logto each time.
 const TOKEN_TTL = 60_000;
-const tokenCache = ttlCache<string, string>(TOKEN_TTL);
+const tokenCache = authReadCache<string, string | null>(TOKEN_TTL, 1000, value => value !== null);
 
 function bearer(req: Request): string | null {
   const h = req.get('authorization') || '';
@@ -16,12 +16,7 @@ function bearer(req: Request): string | null {
 }
 
 async function subjectFromToken(token: string): Promise<string | null> {
-  const hit = tokenCache.get(token);
-  if (hit) return hit;
-  const info = await getIdentityProvider()?.userinfo(token);
-  if (!info) return null;
-  tokenCache.set(token, info.sub);
-  return info.sub;
+  return tokenCache.read(token, async () => (await getIdentityProvider()?.userinfo(token))?.sub || null);
 }
 
 // Coarse, gate-level access check: may this subject reach the app at all? The
@@ -48,10 +43,22 @@ accessRouter.post('/api/access/check', async (req, res) => {
 accessRouter.post('/api/access/batch-check', async (req, res) => {
   const token = bearer(req);
   if (!token) return res.status(401).json({ error: 'unauthenticated' });
+  const apps: unknown = req.body?.apps;
+  if (!Array.isArray(apps) || apps.length > 200 || apps.some(a => typeof a !== 'string' || !a.trim())) {
+    return res.status(400).json({ error: 'apps must be an array of at most 200 non-empty strings' });
+  }
   const sub = await subjectFromToken(token);
   if (!sub) return res.status(401).json({ error: 'invalid_token' });
-  const apps: string[] = Array.isArray(req.body?.apps) ? req.body.apps : [];
-  const results = await Promise.all(apps.map((a) => checkOne(sub, a)));
+  if (!apps.length) return res.json({ subject: sub, results: [] });
+  const keys = [...new Set(apps as string[])];
+  const [user, appDocs] = await Promise.all([
+    col.users.findOne({ logto_user_id: sub }),
+    col.apps.find({ key: { $in: keys } }).toArray(),
+  ]);
+  const roles = user?.status === 'active'
+    ? await col.roles.find({ key: { $in: user.roles || [] } }).toArray() : [];
+  const byKey = new Map(appDocs.map(app => [app.key, app]));
+  const results = (apps as string[]).map(app => ({ app, allowed: decideFrom(user, byKey.get(app) || null, roles).allowed }));
   res.json({ subject: sub, results });
 });
 

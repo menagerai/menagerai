@@ -1,6 +1,6 @@
 import { NextFunction, Request, Response } from 'express';
 import { userCached } from '../decide';
-import { getSessionId, sessionIsRevoked, touchSession } from '../sessions';
+import { getSessionId, resolveSession } from '../sessions';
 import { User } from '../types';
 import { isNavigation } from '../gateway-logic';
 
@@ -21,14 +21,10 @@ export async function loadUser(req: Request, _res: Response, next: NextFunction)
   req.user = null;
   const sid = getSessionId(req);
   if (!sid) return next();
-  const session = await touchSession(sid, { ip: req.ip, ua: req.get('user-agent') });
-  if (!session) {
-    // No live session for this cookie — flag it if it's a revoked tombstone, so the
-    // login redirect can force an interactive login instead of a silent SSO re-auth.
-    req.sessionRevoked = await sessionIsRevoked(sid);
-    return next();
-  }
-  const user = await userCached(session.user_id);
+  const result = await resolveSession(sid, { ip: req.ip, ua: req.get('user-agent') });
+  req.sessionRevoked = result.status === 'revoked';
+  if (!result.session) return next();
+  const user = await userCached(result.session.user_id, true);
   if (user && user.status === 'active') {
     req.user = user;
     req.sessionId = sid;

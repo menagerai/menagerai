@@ -3,7 +3,7 @@ import { ObjectId } from 'mongodb';
 import { col } from '../db';
 import { ApiKey } from '../types';
 import { runWithAuditContext } from '../audit-context';
-import { findLiveKeyByHash, hashSecret, touchLastUsed } from '../services/apiKeys';
+import { findLiveKeyByHash, hashSecret, LAST_USED_INTERVAL_MS, touchLastUsed } from '../services/apiKeys';
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -48,7 +48,10 @@ export async function requireApiKey(req: Request, res: Response, next: NextFunct
     req.user = owner;
     req.apiKey = key;
     // Best-effort, throttled usage stamp — never blocks the request.
-    touchLastUsed(key._id as ObjectId, new Date()).catch((err) => console.error('api key touch failed', err));
+    const now = new Date();
+    if (!key.last_used_at || now.getTime() - key.last_used_at.getTime() > LAST_USED_INTERVAL_MS) {
+      touchLastUsed(key._id as ObjectId, now).catch((err) => console.error('api key touch failed', err));
+    }
     // Run the rest of the request inside an audit context so every audit() the
     // downstream services write is stamped as an API action, attributed to this key.
     runWithAuditContext({ via: 'api', apiKeyId: String(key._id), apiKeyName: key.name }, () => next());

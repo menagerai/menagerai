@@ -63,6 +63,26 @@ function runMiddleware(headers: Record<string, string>) {
 }
 
 describe('requireApiKey', () => {
+  it('skips even the DB update attempt when the loaded last-used stamp is fresh', async () => {
+    const owner = { _id: new ObjectId(), status: 'active', roles: ['system_admin'] };
+    h.keyFindOne.mockResolvedValue({ _id: new ObjectId(), user_id: owner._id, last_used_at: new Date() });
+    h.userFindOne.mockResolvedValue(owner);
+    const { promise, next } = runMiddleware({ 'x-api-key': 'dvk_fresh' });
+    await promise;
+    expect(next).toHaveBeenCalled();
+    expect(h.keyUpdateOne).not.toHaveBeenCalled();
+  });
+  it('retains the conditional DB guard for old last-used stamps', async () => {
+    const owner = { _id: new ObjectId(), status: 'active', roles: ['system_admin'] };
+    const id = new ObjectId();
+    h.keyFindOne.mockResolvedValue({ _id: id, user_id: owner._id, last_used_at: new Date(0) });
+    h.userFindOne.mockResolvedValue(owner);
+    await runMiddleware({ 'x-api-key': 'dvk_old' }).promise;
+    expect(h.keyUpdateOne).toHaveBeenCalledWith(
+      { _id: id, $or: [{ last_used_at: null }, { last_used_at: { $lt: expect.any(Date) } }] },
+      { $set: { last_used_at: expect.any(Date) } },
+    );
+  });
   it('401s when no key is presented', async () => {
     const { promise, res, next } = runMiddleware({});
     await promise;

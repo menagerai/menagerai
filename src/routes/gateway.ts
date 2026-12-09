@@ -5,6 +5,7 @@ import { isNavigation, matchesPublic, normalizePath, parseAppPath } from '../gat
 import { recordUsage } from '../usage';
 import { extractHost, originOf } from '../util';
 import { AppDoc } from '../types';
+import { loadUser } from '../middleware/auth';
 
 function originalUri(req: Request): string {
   return req.get('x-forwarded-uri') || req.originalUrl || '/';
@@ -52,7 +53,7 @@ gatewayRouter.all('/gateway/verify', async (req: Request, res: Response) => {
   }
   const { appKey, relPath } = parsed;
 
-  const app: AppDoc | null = await appCached(appKey);
+  const app: AppDoc | null = await appCached(appKey, true);
   if (!app || app.status !== 'active') {
     glog(req, method, fwdUri, `404 unknown-app(${appKey})`);
     return res.status(404).send('Unknown app.');
@@ -68,6 +69,9 @@ gatewayRouter.all('/gateway/verify', async (req: Request, res: Response) => {
   // allowlisted; otherwise the request host (X-Forwarded-Host) / canonical base URL.
   const portalOrigin = redirectOriginFor(req, app);
 
+  // Resolve identity only after the app status and public-path gates.
+  if (req.user === undefined) await loadUser(req, res, () => {});
+
   // Protected: require an authenticated, active user.
   if (!req.user) {
     if (wantsHtml(req)) {
@@ -79,7 +83,7 @@ gatewayRouter.all('/gateway/verify', async (req: Request, res: Response) => {
     return res.status(401).json({ error: 'unauthenticated', login_url: '/login' });
   }
 
-  const decision = await decideCached(req.user, appKey);
+  const decision = await decideCached(req.user, appKey, app);
   if (!decision.allowed) {
     if (wantsHtml(req)) {
       glog(req, method, fwdUri, `302 no-access (${decision.reason})`);
