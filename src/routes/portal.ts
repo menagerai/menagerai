@@ -100,7 +100,7 @@ portalRouter.get('/', requireSession, sessionCsrf, launcherRateLimit, async (req
 // revoke any one of them. Revoking deletes the session doc, so that device is
 // bounced to login on its next portal OR linked-app request (both run loadUser →
 // touchSession, which returns null for a missing doc) — leaving other sessions up.
-portalRouter.get('/profile', requireSession, sessionCsrf, async (req, res) => {
+portalRouter.get('/profile', requireSession, sessionCsrf, launcherRateLimit, async (req, res) => {
   const user = req.user!;
   const now = new Date();
   const docs = await col.sessions

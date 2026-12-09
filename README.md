@@ -130,15 +130,16 @@ Reload previously open forms after rollout. Scripts using browser session cookie
 
 ### Authenticated request admission
 
-The launcher and access-check APIs use process-local, identity-keyed admission limits. Both access-check endpoints share one budget for each verified IdP subject, so rotating tokens or forwarding headers does not reset it. Launcher budgets are keyed to the authenticated local user, not a shared proxy IP. Exhausted budgets return HTTP 429 with `Retry-After` and standard quota headers, before downstream policy reads.
+The launcher/profile pages and access-check APIs use process-local, identity-keyed admission limits. Both access-check endpoints share one budget for each verified IdP subject, so rotating tokens or forwarding headers does not reset it. Launcher/profile budgets are keyed to the authenticated local user, not a shared proxy IP. Exhausted budgets return HTTP 429 with `Retry-After` and standard quota headers, before downstream policy reads.
 
 | Optional environment variable | Default | Meaning |
 |---|---:|---|
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Window duration; positive integer up to `86400000` |
 | `ACCESS_RATE_LIMIT_MAX` | `600` | Combined single/batch access requests per subject per window |
-| `LAUNCHER_RATE_LIMIT_MAX` | `120` | Launcher requests per user per window |
+| `LAUNCHER_RATE_LIMIT_MAX` | `120` | Combined launcher/profile requests per user per window |
+| `DEMO_LOGIN_RATE_LIMIT_MAX` | `120` | Demo sign-ins per transport-peer IP group per window |
 
-Request limits must be positive integers up to `1000000`; invalid values fail configuration loading rather than silently disabling protection. Defaults work without adding environment fields. These are **not fleet-wide quotas**: independent processes have independent counters, and restarts reset them. Authentication/session resolution happens before these limits. Retain ingress protections for unauthenticated traffic, IdP calls and other routes; this does not throttle the internal ForwardAuth verifier.
+Request limits must be positive integers up to `1000000`; invalid values fail configuration loading rather than silently disabling protection. Defaults work without adding environment fields. These are **not fleet-wide quotas**: independent processes have independent counters, and restarts reset them. The anonymous demo picker uses its actual socket peer (IPv4-mapped addresses normalized; IPv6 grouped by the library), never spoofable forwarding headers. Visitors behind one reverse proxy share that demo budget; tune it for expected demo traffic. Authentication/session resolution happens before the identity-keyed limits. Retain ingress protections for unauthenticated traffic, IdP calls and other routes; this does not throttle the internal ForwardAuth verifier.
 
 ## Programmatic administration for agents and automation
 

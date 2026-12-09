@@ -18,7 +18,7 @@ vi.mock('../src/db', () => ({
     apps: { find: () => ({ sort: () => ({ toArray: async () => [] }) }) },
   },
 }));
-vi.mock('../src/config', () => ({ config: { session: { cookieName: 'menagerai_session', secure: true }, rateLimit: { windowMs: 60000, accessMax: 600, launcherMax: 120 } } }));
+vi.mock('../src/config', () => ({ config: { session: { cookieName: 'menagerai_session', secure: true }, rateLimit: { windowMs: 60000, accessMax: 600, launcherMax: 120, demoLoginMax: 120 } } }));
 vi.mock('../src/audit', () => ({ audit: h.audit }));
 vi.mock('../src/decide', () => ({ decide: vi.fn(async () => ({ allowed: false })) }));
 vi.mock('../src/sessions', () => ({ clearSessionCookie: h.clearSessionCookie, destroySession: h.destroySession, revokeSession: h.revokeSession }));

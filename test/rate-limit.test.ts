@@ -1,11 +1,11 @@
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ apps: vi.fn(), appOne: vi.fn(), roles: vi.fn(), users: vi.fn(), info: vi.fn() }));
+const h = vi.hoisted(() => ({ apps: vi.fn(), appOne: vi.fn(), roles: vi.fn(), users: vi.fn(), sessions: vi.fn(), info: vi.fn() }));
 function cursor(rows: unknown[]) { return { sort: () => cursor(rows), toArray: async () => rows }; }
 vi.mock('../src/db', () => ({ col: {
   apps: { find: h.apps, findOne: h.appOne },
-  roles: { find: h.roles }, users: { findOne: h.users },
+  roles: { find: h.roles }, users: { findOne: h.users }, sessions: { find: h.sessions },
 } }));
 vi.mock('../src/idp', () => ({ getIdentityProvider: () => ({ userinfo: h.info }) }));
 vi.mock('../src/services/app-groups', () => ({ listGroups: async () => [] }));
@@ -14,6 +14,7 @@ beforeEach(() => {
   vi.stubEnv('LAUNCHER_RATE_LIMIT_MAX', '2'); vi.stubEnv('ACCESS_RATE_LIMIT_MAX', '2');
   vi.stubEnv('RATE_LIMIT_WINDOW_MS', '60000');
   vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-09T04:00:00Z'));
+  h.sessions.mockReturnValue(cursor([]));
   h.appOne.mockResolvedValue({ key: 'sample', status: 'active' });
   h.apps.mockReturnValue(cursor([{ key: 'sample', name: 'Sample', status: 'active' }]));
   h.roles.mockReturnValue(cursor([{ key: 'staff', grants: [{ app: 'sample' }] }]));
@@ -28,7 +29,7 @@ async function portal() {
   app.use((req, res, next) => { const id = req.get('x-test-user'); req.user = id ? { _id: id, status: 'active', roles: ['staff'] } as never : null; res.render = ((_view: string, model: unknown) => res.json(model)) as never; next(); });
   app.use(portalRouter); return app;
 }
-it.each(['ACCESS_RATE_LIMIT_MAX', 'LAUNCHER_RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS'])('rejects invalid admission configuration for %s', async (name) => {
+it.each(['ACCESS_RATE_LIMIT_MAX', 'LAUNCHER_RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS', 'DEMO_LOGIN_RATE_LIMIT_MAX'])('rejects invalid admission configuration for %s', async (name) => {
   for (const value of ['0', '-1', '1.5', '1000000000000']) {
     vi.resetModules(); vi.stubEnv(name, value);
     await expect(import('../src/config')).rejects.toThrow(name);
@@ -70,6 +71,8 @@ it('bounds authenticated launcher work per identity, not spoofed forwarded IP, a
   const denied = await get('one', '198.51.100.1');
   expect(denied.status).toBe(429); expect(Number(denied.headers['retry-after'])).toBeGreaterThan(0);
   expect(denied.headers['ratelimit-policy']).toBeDefined(); expect(h.apps).toHaveBeenCalledTimes(reads);
+  expect((await request(app).get('/profile').set('x-test-user', 'one')).status).toBe(429);
+  expect(h.sessions).not.toHaveBeenCalled();
   expect((await get('two')).status).toBe(200);
   vi.setSystemTime(Date.now() + 60001);
   expect((await get('one')).status).toBe(200);

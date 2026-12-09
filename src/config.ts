@@ -114,6 +114,7 @@ export const config = {
     windowMs: positiveInt('RATE_LIMIT_WINDOW_MS', 60_000, 86_400_000),
     accessMax: positiveInt('ACCESS_RATE_LIMIT_MAX', 600, 1_000_000),
     launcherMax: positiveInt('LAUNCHER_RATE_LIMIT_MAX', 120, 1_000_000),
+    demoLoginMax: positiveInt('DEMO_LOGIN_RATE_LIMIT_MAX', 120, 1_000_000),
   },
 
   decisionCacheTtlMs: int('DECISION_CACHE_TTL_MS', 30_000),

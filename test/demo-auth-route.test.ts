@@ -5,7 +5,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
-  cfg: { demoMode: true, brandName: 'Menagerai' },
+  cfg: { demoMode: true, brandName: 'Menagerai', rateLimit: { windowMs: 60000, accessMax: 600, launcherMax: 120, demoLoginMax: 120 } },
   usersFindOne: vi.fn(),
   usersUpdateOne: vi.fn(),
   createSession: vi.fn(async () => 'sid1'),
@@ -39,6 +39,7 @@ vi.mock('../src/demo/seed', () => ({
 vi.mock('../src/demo/reset', () => ({ armReset: h.armReset, getResetAt: h.getResetAt }));
 
 import { demoAuthRouter } from '../src/demo/auth';
+import * as admission from '../src/middleware/rate-limit';
 import { i18n } from '../src/i18n'; // real — supplies res.locals.t for the picker view
 
 function makeApp(sessionId?: string) {
@@ -67,7 +68,7 @@ beforeEach(() => {
   h.armReset.mockClear();
   h.seedDemo.mockClear();
 });
-afterEach(() => vi.clearAllMocks());
+afterEach(() => { vi.clearAllMocks(); (admission as any).demoLoginRateLimit?.resetKey('127.0.0.1'); });
 
 describe('GET /login (persona picker)', () => {
   it('renders and lists the persona emails', async () => {
@@ -82,6 +83,16 @@ describe('GET /login (persona picker)', () => {
 });
 
 describe('POST /demo/login', () => {
+  it('caps anonymous persona login by the transport peer before database access', async () => {
+    h.usersFindOne.mockResolvedValue({ _id: 'u1', email: 'bo@demo.menagerai.dev', status: 'active' });
+    const app = makeApp();
+    const login = (ip: string) => request(app).post('/demo/login').set('X-Forwarded-For', ip).type('form').send({ email: 'bo@demo.menagerai.dev' });
+    for (let n = 0; n < 120; n++) expect((await login('192.0.2.1')).status).toBe(302);
+    const reads = h.usersFindOne.mock.calls.length;
+    const rejected = await login('198.51.100.2');
+    expect(rejected.status).toBe(429); expect(Number(rejected.headers['retry-after'])).toBeGreaterThan(0);
+    expect(h.usersFindOne).toHaveBeenCalledTimes(reads);
+  });
   it('requires the rendered CSRF proof before replacing an existing cookie identity', async () => {
     h.usersFindOne.mockResolvedValue({ _id: 'u1', email: 'bo@demo.menagerai.dev', status: 'active' });
     const app = makeApp('existing-demo-session');
