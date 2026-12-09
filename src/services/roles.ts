@@ -1,6 +1,6 @@
 import { col } from '../db';
 import { audit } from '../audit';
-import { evictAll } from '../decide';
+import { evictAll, evictRoles } from '../decide';
 import { validKey } from '../admin-logic';
 import { Role } from '../types';
 import { ApiError, NotFoundError } from './errors';
@@ -68,7 +68,7 @@ export async function addGrant(key: string, app: string, actorId: string): Promi
   // Binary grant: holding this role grants access to the app. One row per app.
   await col.roles.updateOne({ key: role.key }, { $pull: { grants: { app: appKey } } });
   await col.roles.updateOne({ key: role.key }, { $push: { grants: { app: appKey } }, $set: { updated_at: new Date() } });
-  evictAll();
+  evictRoles();
   await audit({ actor_user_id: actorId, action: 'role.grant', target_type: 'role', target_id: role.key, after: { app: appKey } });
 }
 
@@ -77,7 +77,7 @@ export async function deleteGrant(key: string, app: string, actorId: string): Pr
   if (!role) throw new NotFoundError();
   const appKey = String(app || '');
   await col.roles.updateOne({ key: role.key }, { $pull: { grants: { app: appKey } }, $set: { updated_at: new Date() } });
-  evictAll();
+  evictRoles();
   await audit({ actor_user_id: actorId, action: 'role.grant.delete', target_type: 'role', target_id: role.key, after: { app: appKey } });
 }
 

@@ -60,6 +60,8 @@ Your apps enforce access.        (a ForwardAuth gateway injects trusted identity
 
 ## Quickstart
 
+**Runtime requirement:** Node.js **22 or newer** (use a supported LTS release). The supplied Docker image and CI use Node 22; Node 20 is end-of-life and is no longer a supported deployment target. MongoDB deployments also require **MongoDB server 4.4 or newer** with the patched driver.
+
 **We strongly recommend [Coolify](https://github.com/coollabsio/coolify)** (open source) to self-host both the Menagerai platform and the vibe-coded apps you put behind it. This documentation is written with Coolify in mind; compatibility with other hosting platforms is untested and therefore not guaranteed.
 
 Menagerai delegates authentication to **[Logto](https://github.com/logto-io/logto)** (cloud or self-hosted, open source), so you bring a Logto tenant and hand Menagerai six values. The app boots either way — if anything is missing or unreachable it serves a **configuration screen naming exactly what to fix**, so there is nothing to guess.
@@ -120,6 +122,25 @@ Open `PORTAL_BASE_URL` and sign in as `SUPERADMIN_EMAIL`. On the first valid sta
 
 **Deploying for real?** See the [**Deployment & Bootstrap Runbook**](./DEPLOY.md) for the full production setup on Coolify — not just deploying Menagerai itself, but also **how to bring your own apps under its gateway** (per-app access control, trusted identity headers, and end-to-end verification).
 
+### Browser mutation protection
+
+Authenticated browser POSTs require session-bound CSRF proof. Native forms include a hidden `_csrf` field; enhanced and resume requests use `X-CSRF-Token` from the page's `csrf-token` meta element. The token is separate from the session cookie, stable across web processes, and changes with the session. Invalid or missing proof returns 403 before mutation effects; native CSV uploads validate after the bounded parser and before provisioning. Profile session revocation and replacement of an authenticated demo persona are covered too.
+
+Reload previously open forms after rollout. Scripts using browser session cookies must acquire and send the rendered proof; header-credential `/api/admin` and `/api/access/*` clients do not acquire a browser-token requirement. The deliberately anonymous demo picker and legacy GET logout remain unchanged; this does not claim pre-auth login-CSRF or forced-logout prevention.
+
+### Authenticated request admission
+
+The launcher/profile pages and access-check APIs use process-local, identity-keyed admission limits. Both access-check endpoints share one budget for each verified IdP subject, so rotating tokens or forwarding headers does not reset it. Launcher/profile budgets are keyed to the authenticated local user, not a shared proxy IP. Exhausted budgets return HTTP 429 with `Retry-After` and standard quota headers, before downstream policy reads.
+
+| Optional environment variable | Default | Meaning |
+|---|---:|---|
+| `RATE_LIMIT_WINDOW_MS` | `60000` | Window duration; positive integer up to `86400000` |
+| `ACCESS_RATE_LIMIT_MAX` | `600` | Combined single/batch access requests per subject per window |
+| `LAUNCHER_RATE_LIMIT_MAX` | `120` | Combined launcher/profile requests per user per window |
+| `DEMO_LOGIN_RATE_LIMIT_MAX` | `120` | Demo sign-ins per transport-peer IP group per window |
+
+Request limits must be positive integers up to `1000000`; invalid values fail configuration loading rather than silently disabling protection. Defaults work without adding environment fields. These are **not fleet-wide quotas**: independent processes have independent counters, and restarts reset them. The anonymous demo picker uses its actual socket peer (IPv4-mapped addresses normalized; IPv6 grouped by the library), never spoofable forwarding headers. Visitors behind one reverse proxy share that demo budget; tune it for expected demo traffic. Authentication/session resolution happens before the identity-keyed limits. Retain ingress protections for unauthenticated traffic, IdP calls and other routes; this does not throttle the internal ForwardAuth verifier.
+
 ## Programmatic administration for agents and automation
 
 Everything an administrator can manage in the portal — users, roles, app registrations, role grants, per-user overrides, email allow rules, proxy secrets, and audit logs — is also available as a JSON API under `/api/admin`. This makes Menagerai usable from AI agents, CI jobs, provisioning workflows, and other internal integrations without browser automation.
@@ -133,7 +154,7 @@ export MENAGERAI_URL="https://portal.example.com"
 export MENAGERAI_ADMIN_API_KEY="dvk_..."
 
 curl -sS "$MENAGERAI_URL/api/admin/users?q=jane" \
-  -H "$(printf 'X-API-Key: %s' "$MENAGERAI_ADMIN_API_KEY")" \
+  -H "$(printf '%s: %s' 'X-API-Key' "$MENAGERAI_ADMIN_API_KEY")" \
   -H "Accept: application/json"
 ```
 
@@ -146,6 +167,8 @@ Agent authors can start with the repository's white-label [**Menagerie Managemen
 ## Design, architecture, and app onboarding
 
 The system is documented in depth. These design docs are being published alongside the code and double as the "how to onboard a vibe-coded app in 10 minutes" guide.
+
+For the systemic optimization audit, regression coverage, integration limits and import-job rollout notes, see [performance implementation and verification](docs/performance-results.md).
 
 ## What this is *not*
 

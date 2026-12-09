@@ -197,14 +197,15 @@ describe('aggregate — $match / $group / $sort / $limit', () => {
     ]);
 
     const perUser = await col.usageDaily
-      .aggregate<{ _id: string; days: number; last: Date }>([
+      .aggregate<{ _id: ObjectId; days: number; last: Date }>([
         { $match: { app_key: 'alpha' } },
         { $group: { _id: '$user_id', days: { $sum: 1 }, last: { $max: '$last_at' } } },
         { $sort: { days: -1 } },
         { $limit: 1 },
       ])
       .toArray();
-    expect(perUser[0]._id).toBe(String(u1));
+    expect(perUser[0]._id).toBeInstanceOf(ObjectId);
+    expect(perUser[0]._id.equals(u1)).toBe(true);
     expect(perUser[0].days).toBe(2);
     expect(new Date(perUser[0].last).toISOString()).toBe('2026-07-02T10:00:00.000Z');
   });

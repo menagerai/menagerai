@@ -67,7 +67,6 @@ export function buildPublicApp(opts: { mountGateway: boolean; startup: StartupCh
   app.use(express.urlencoded({ extended: true }));
   // Public static assets (favicon, etc.) — served before auth, no identity needed.
   app.use(express.static(path.resolve(__dirname, '..', 'public'), { maxAge: '1d' }));
-  app.use(loadUser);
 
   // Startup config gate: when the Logto env/connection preflight failed, serve a
   // plain-language configuration screen for every page instead of the portal —
@@ -85,7 +84,8 @@ export function buildPublicApp(opts: { mountGateway: boolean; startup: StartupCh
     });
   }
 
-  if (opts.mountGateway) app.use(gatewayRouter); // /gateway/verify
+  if (opts.mountGateway) app.use(gatewayRouter); // resolves auth only on protected paths
+  app.use(loadUser);
   // Demo mode swaps OIDC sign-in for the persona picker at the same /login,/logout
   // paths, so every existing redirect keeps working.
   app.use(config.demoMode ? demoAuthRouter : authRouter); // /login /callback /logout
@@ -107,7 +107,6 @@ export function buildGatewayApp(): express.Express {
   app.set('trust proxy', true);
   app.use(cookieParser());
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
-  app.use(loadUser);
   app.use(gatewayRouter); // /gateway/verify
   attachTail(app);
   return app;

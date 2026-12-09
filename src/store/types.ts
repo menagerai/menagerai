@@ -1,5 +1,5 @@
 import { ObjectId } from 'mongodb';
-import { ApiKey, AppDoc, AppGroup, AuditLog, EmailAllowRule, Role, SessionDoc, UsageDaily, User } from '../types';
+import { ApiKey, AppDoc, AppGroup, AuditLog, EmailAllowRule, ImportJob, Role, SessionDoc, UsageDaily, User } from '../types';
 import { Filter, UpdateDoc } from './mongoql';
 
 // The narrow slice of the MongoDB collection API the app actually uses. Both the
@@ -60,6 +60,7 @@ export interface Collections {
   audit: ICollection<AuditLog>;
   usageDaily: ICollection<UsageDaily>;
   apiKeys: ICollection<ApiKey>;
+  importJobs: ICollection<ImportJob>;
 }
 
 // A backend: the live collections plus lifecycle hooks.

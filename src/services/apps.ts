@@ -1,7 +1,7 @@
 import { col } from '../db';
 import { audit } from '../audit';
 import { config } from '../config';
-import { evictAll } from '../decide';
+import { evictAll, evictApp } from '../decide';
 import { parseJson, validatePublicPaths, validKey } from '../admin-logic';
 import { AppDoc, AppStatus } from '../types';
 import { ApiError, NotFoundError } from './errors';
@@ -37,6 +37,7 @@ export async function createApp(
     created_at: now,
     updated_at: now,
   });
+  evictApp(key);
   await audit({ actor_user_id: actorId, action: 'app.create', target_type: 'app', target_id: key });
   return { key };
 }
@@ -84,7 +85,7 @@ export async function updateApp(
     updated_at: new Date(),
   };
   await col.apps.updateOne({ key: app.key }, { $set: update });
-  evictAll();
+  evictApp(app.key, status !== app.status);
   await audit({ actor_user_id: actorId, action: 'app.update', target_type: 'app', target_id: app.key, before: { public_paths: app.public_paths, status: app.status, group: app.group || '' }, after: update });
 }
 
@@ -127,6 +128,7 @@ export async function regenerateSecret(key: string, actorId: string): Promise<{ 
   if (!app) throw new NotFoundError();
   const secret = genSecret();
   await col.apps.updateOne({ key: app.key }, { $set: { proxy_secret: secret, updated_at: new Date() } });
+  evictApp(app.key, false);
   await audit({ actor_user_id: actorId, action: 'app.regenerate_secret', target_type: 'app', target_id: app.key });
   return { proxy_secret: secret };
 }

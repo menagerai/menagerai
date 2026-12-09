@@ -14,6 +14,7 @@ import {
   UpdateResult,
 } from './types';
 import { applyUpdate, buildUpsertDoc, Doc, Filter, matches, norm, projectDoc, sortDocs, UpdateDoc } from './mongoql';
+import { compileFilter, safeField, sqlAggregate, sqlOrder, sqlProjection } from './sqlite-query';
 
 // A document store on SQLite: each collection is a table `(id TEXT PRIMARY KEY,
 // doc TEXT)` holding the JSON document. Queried/indexed fields are exposed as
@@ -57,6 +58,7 @@ class SqliteCollection<T> implements ICollection<T> {
   private hydrate(raw: string): Doc {
     const doc = reviveDates(JSON.parse(raw)) as Doc;
     if (this.idType === 'objectId' && typeof doc._id === 'string') doc._id = new ObjectId(doc._id);
+    if (['sessions', 'usage_daily', 'api_keys'].includes(this.table) && typeof doc.user_id === 'string' && ObjectId.isValid(doc.user_id)) doc.user_id = new ObjectId(doc.user_id);
     return doc;
   }
 
@@ -66,47 +68,25 @@ class SqliteCollection<T> implements ICollection<T> {
 
   // --- read ----------------------------------------------------------------
 
-  // Build a partial SQL prefilter from the filter keys that map to the id column
-  // or a generated column with a scalar / $in / $gte condition; correctness still
-  // comes from the JS matches() applied to the returned rows.
-  private prefilter(filter: Filter): { where: string; params: unknown[] } {
-    const clauses: string[] = [];
-    const params: unknown[] = [];
-    for (const [key, cond] of Object.entries(filter)) {
-      const column = key === '_id' ? 'id' : this.gcols.has(key) ? `"${key}"` : null;
-      if (!column) continue;
-      if (cond !== null && typeof cond === 'object' && !(cond instanceof Date) && !(cond as any)._bsontype && !Array.isArray(cond)) {
-        const c = cond as Record<string, unknown>;
-        if ('$in' in c) {
-          const arr = c.$in as unknown[];
-          if (arr.length === 0) return { where: '0', params: [] };
-          clauses.push(`${column} IN (${arr.map(() => '?').join(',')})`);
-          params.push(...arr.map((v) => norm(v)));
-        } else if ('$gte' in c) {
-          clauses.push(`${column} >= ?`);
-          params.push(norm(c.$gte));
-        }
-      } else {
-        clauses.push(`${column} = ?`);
-        params.push(norm(cond));
-      }
+  private selectMatching(filter: Filter, sort?: Record<string, 1 | -1>, limit?: number, projection?: Record<string, 0 | 1>): Row[] {
+    const compiled = compileFilter(filter, this.gcols);
+    const ordering = sqlOrder(sort, this.gcols);
+    const pushed = compiled.exact && ordering !== null;
+    const bounded = limit != null && Number.isSafeInteger(limit) && limit >= 0;
+    const sql = `SELECT id, ${pushed ? sqlProjection(projection) : 'doc'} AS doc FROM ${this.table} WHERE ${compiled.where}${pushed ? ordering : ''}${pushed && bounded ? ` LIMIT ${limit}` : ''}`;
+    const raw = this.db.prepare(sql).all(...compiled.params) as { id: string; doc: string }[];
+    let rows = raw.map((r) => ({ id: r.id, doc: this.hydrate(r.doc) }));
+    if (!compiled.exact) rows = rows.filter((r) => matches(r.doc, filter));
+    if (!pushed) {
+      if (sort) { const order = new Map(sortDocs(rows.map((r) => r.doc), sort).map((doc, i) => [doc, i])); rows.sort((a, b) => order.get(a.doc)! - order.get(b.doc)!); }
+      if (limit != null) rows = rows.slice(0, limit);
+      if (projection) rows = rows.map((r) => ({ ...r, doc: projectDoc(r.doc, projection) }));
     }
-    return { where: clauses.length ? clauses.join(' AND ') : '1', params };
-  }
-
-  private selectMatching(filter: Filter): Row[] {
-    const { where, params } = this.prefilter(filter);
-    const raw = this.db.prepare(`SELECT id, doc FROM ${this.table} WHERE ${where}`).all(...(params as any[])) as {
-      id: string;
-      doc: string;
-    }[];
-    const rows = raw.map((r) => ({ id: r.id, doc: this.hydrate(r.doc) }));
-    return rows.filter((r) => matches(r.doc, filter));
+    return rows;
   }
 
   async findOne(filter: Filter = {}): Promise<T | null> {
-    const rows = this.selectMatching(filter);
-    return (rows[0]?.doc as T) ?? null;
+    return (this.selectMatching(filter, undefined, 1)[0]?.doc as T) ?? null;
   }
 
   find(filter: Filter = {}, options?: { projection?: Record<string, 0 | 1> }): FindCursor<T> {
@@ -128,11 +108,7 @@ class SqliteCollection<T> implements ICollection<T> {
         return cursor;
       },
       async toArray() {
-        let docs = self.selectMatching(filter).map((r) => r.doc);
-        if (sortSpec) docs = sortDocs(docs, sortSpec);
-        if (lim != null) docs = docs.slice(0, lim);
-        if (projection) docs = docs.map((d) => projectDoc(d, projection));
-        return docs as T[];
+        return self.selectMatching(filter, sortSpec, lim, projection).map((r) => r.doc) as T[];
       },
     };
     return cursor;
@@ -158,8 +134,7 @@ class SqliteCollection<T> implements ICollection<T> {
 
   private update(filter: Filter, update: UpdateDoc, opts: { upsert?: boolean; arrayFilters?: Filter[] }, many: boolean): UpdateResult {
     const run = this.db.transaction((): UpdateResult => {
-      const rows = this.selectMatching(filter);
-      const targets = many ? rows : rows.slice(0, 1);
+      const targets = this.selectMatching(filter, undefined, many ? undefined : 1);
       for (const r of targets) {
         applyUpdate(r.doc, update, filter, opts.arrayFilters || []);
         this.persist(r.id, r.doc);
@@ -183,8 +158,7 @@ class SqliteCollection<T> implements ICollection<T> {
   }
 
   private delete(filter: Filter, many: boolean): DeleteResult {
-    const rows = this.selectMatching(filter);
-    const targets = many ? rows : rows.slice(0, 1);
+    const targets = this.selectMatching(filter, undefined, many ? undefined : 1);
     const del = this.db.prepare(`DELETE FROM ${this.table} WHERE id = ?`);
     const run = this.db.transaction(() => {
       for (const r of targets) del.run(r.id);
@@ -204,6 +178,10 @@ class SqliteCollection<T> implements ICollection<T> {
   // --- aggregate (subset: $match, $group, $sort, $limit) -------------------
 
   aggregate<R = any>(pipeline: any[]): AggCursor<R> {
+    const objectIdFields = new Set(this.idType === 'objectId' ? ['_id'] : []);
+    if (['sessions', 'usage_daily', 'api_keys'].includes(this.table)) objectIdFields.add('user_id');
+    const grouped = sqlAggregate(this.db, this.table, this.gcols, pipeline, objectIdFields);
+    if (grouped) return { toArray: async () => grouped.map((row) => reviveDates(row)) as R[] };
     const first = pipeline[0];
     let rows: Doc[] =
       first && first.$match ? this.selectMatching(first.$match).map((r) => r.doc) : this.selectMatching({}).map((r) => r.doc);
@@ -228,20 +206,30 @@ class SqliteCollection<T> implements ICollection<T> {
   // --- indexes -------------------------------------------------------------
 
   async createIndex(spec: Record<string, 1 | -1>, options: IndexOptions = {}): Promise<string> {
-    if (options.expireAfterSeconds != null) return 'ttl-noop'; // handled by the sweep
+    // TTL expiry is swept separately, but still needs a real indexed column.
     const fields = Object.keys(spec);
+    fields.forEach(safeField);
     for (const f of fields) {
       if (this.gcols.has(f)) continue;
       try {
         this.db.exec(`ALTER TABLE ${this.table} ADD COLUMN "${f}" TEXT GENERATED ALWAYS AS (json_extract(doc, '$.${f}')) VIRTUAL`);
-      } catch {
-        // column already exists (created by a prior run)
+      } catch (err) {
+        // Only suppress a genuine existing-column migration, not invalid DDL.
+        const columns = this.db.prepare(`PRAGMA table_xinfo(${this.table})`).all() as { name: string }[];
+        if (!columns.some((c) => c.name === f)) throw err;
       }
       this.gcols.add(f);
     }
-    const name = `idx_${this.table}_${fields.join('_')}`;
-    const cols = fields.map((f) => `"${f}"`).join(',');
-    this.db.exec(`CREATE ${options.unique ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS ${name} ON ${this.table}(${cols})`);
+    const legacy = `idx_${this.table}_${fields.join('_')}`;
+    const name = `idx_${this.table}_${fields.map((f) => `${f}_${spec[f] === -1 ? 'desc' : 'asc'}`).join('_')}${options.unique ? '_unique' : ''}`;
+    const cols = fields.map((f) => `"${f}" ${spec[f] === -1 ? 'DESC' : 'ASC'}`).join(',');
+    this.db.transaction(() => {
+      this.db.exec(`CREATE ${options.unique ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS ${name} ON ${this.table}(${cols})`);
+      // Migrate our older directionless index, but never drop a stronger unique
+      // constraint merely because a caller requested a non-unique index.
+      const previous = (this.db.prepare(`PRAGMA index_list(${this.table})`).all() as { name: string; unique: number }[]).find((index) => index.name === legacy);
+      if (previous && Boolean(previous.unique) === Boolean(options.unique)) this.db.exec(`DROP INDEX ${legacy}`);
+    })();
     return name;
   }
 
@@ -295,13 +283,14 @@ const COLLECTIONS: { name: keyof Collections; table: string; idType: IdType }[] 
   { name: 'audit', table: 'audit_logs', idType: 'objectId' },
   { name: 'usageDaily', table: 'usage_daily', idType: 'objectId' },
   { name: 'apiKeys', table: 'api_keys', idType: 'objectId' },
+  { name: 'importJobs', table: 'import_jobs', idType: 'objectId' },
 ];
 
 export function openSqlite(filePath: string): StoreBackend {
   if (filePath !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(filePath)), { recursive: true });
   const db = new Database(filePath);
   db.pragma('journal_mode = WAL');
-  db.pragma('busy_timeout = 5000');
+  db.pragma('busy_timeout = 1000');
   db.pragma('foreign_keys = OFF');
 
   const collections = {} as Record<keyof Collections, SqliteCollection<any>>;
@@ -310,12 +299,13 @@ export function openSqlite(filePath: string): StoreBackend {
     collections[c.name] = new SqliteCollection(db, c.table, c.idType);
   }
   const col = collections as unknown as Collections;
+  db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_expiry_sweep ON sessions(json_extract(doc, '$.expires_at'))");
 
   // Sweep expired sessions periodically (SQLite has no TTL index). Lazy expiry in
   // touchSession() is the correctness path; this just reclaims abandoned rows.
   const sweep = setInterval(() => {
     try {
-      db.prepare(`DELETE FROM sessions WHERE json_extract(doc, '$.expires_at') < ?`).run(new Date().toISOString());
+      db.prepare(`DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE json_extract(doc, '$.expires_at') < ? LIMIT 500)`).run(new Date().toISOString());
     } catch {
       /* table may not exist yet on first tick */
     }

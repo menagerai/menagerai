@@ -1,6 +1,7 @@
 import { buildGatewayApp } from './app';
 import { config } from './config';
-import { connect } from './db';
+import { connect, close } from './db';
+import { installShutdown } from './shutdown';
 
 // Verifier-only entrypoint. Runs ONLY the ForwardAuth gateway app (the Traefik
 // `menagerai-auth` target), with no admin/portal UI in the same process — so heavy
@@ -9,9 +10,10 @@ import { connect } from './db';
 // the web container (server-web.ts) built from the same image.
 async function main(): Promise<void> {
   await connect();
-  buildGatewayApp().listen(config.gatewayPort, () => {
+  const gatewayServer = buildGatewayApp().listen(config.gatewayPort, () => {
     console.log(`menagerai verifier listening on :${config.gatewayPort} (verify-only)`);
   });
+  installShutdown({ servers: [gatewayServer], closeStore: close });
 }
 
 main().catch((err) => {

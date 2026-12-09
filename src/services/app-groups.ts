@@ -2,6 +2,7 @@ import { col } from '../db';
 import { audit } from '../audit';
 import { validKey } from '../admin-logic';
 import { AppGroup } from '../types';
+import { mapBounded } from '../concurrency';
 import { ApiError, NotFoundError } from './errors';
 
 // App groups are display-only folders for the portal launcher. Nothing here
@@ -41,37 +42,43 @@ export async function editGroup(key: string, input: { name?: string }, actorId: 
   await audit({ actor_user_id: actorId, action: 'app_group.edit', target_type: 'app_group', target_id: group.key, before: { name: group.name }, after: { name } });
 }
 
-// Persist `keys` as the new order (positions 0..n-1) and audit the change.
-async function writeOrder(before: string[], keys: string[], actorId: string): Promise<void> {
+// Reuse the existing sorted position slots; sparse positions remain ordered.
+async function writeOrder(groups: AppGroup[], keys: string[], actorId: string): Promise<void> {
+  const before = groups.map((g) => g.key);
   const now = new Date();
-  for (let i = 0; i < keys.length; i++) {
-    await col.appGroups.updateOne({ key: keys[i] }, { $set: { position: i, updated_at: now } });
-  }
+  const validSlots = groups.every((g, index) => Number.isFinite(g.position) && (!index || g.position > groups[index - 1].position));
+  const oldPositions = new Map(groups.map((g) => [g.key, g.position]));
+  const changed = keys.map((key, index) => ({ key, position: validSlots ? groups[index].position : index }))
+    .filter(({ key, position }) => oldPositions.get(key) !== position);
+  if (!changed.length) return;
+  await mapBounded(changed, 4, ({ key, position }) => col.appGroups.updateOne({ key }, { $set: { position, updated_at: now } }));
   await audit({ actor_user_id: actorId, action: 'app_group.reorder', target_type: 'app_group', target_id: '*', before: { keys: before }, after: { keys } });
 }
 
 export async function moveGroup(key: string, dir: 'up' | 'down', actorId: string): Promise<void> {
   if (dir !== 'up' && dir !== 'down') throw new ApiError(400, 'flash.invalidAppGroupOrder');
   await getGroup(key);
-  const before = (await listGroups()).map((g) => g.key);
+  const groups = await listGroups();
+  const before = groups.map((g) => g.key);
   const i = before.indexOf(key);
   const j = dir === 'up' ? i - 1 : i + 1;
   if (j < 0 || j >= before.length) return; // already at the edge
   const keys = before.slice();
   [keys[i], keys[j]] = [keys[j], keys[i]];
-  await writeOrder(before, keys, actorId);
+  await writeOrder(groups, keys, actorId);
 }
 
 // `keys` must list every existing group exactly once.
 export async function reorderGroups(keys: string[], actorId: string): Promise<void> {
-  const before = (await listGroups()).map((g) => g.key);
+  const groups = await listGroups();
+  const before = groups.map((g) => g.key);
   const valid =
     Array.isArray(keys) &&
     keys.length === before.length &&
     new Set(keys).size === keys.length &&
     keys.every((k) => before.includes(k));
   if (!valid) throw new ApiError(400, 'flash.invalidAppGroupOrder');
-  await writeOrder(before, keys, actorId);
+  await writeOrder(groups, keys, actorId);
 }
 
 // Deleting a group never deletes apps: its members just become ungrouped.

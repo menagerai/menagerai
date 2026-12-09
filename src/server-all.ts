@@ -1,6 +1,8 @@
 import { buildGatewayApp, buildPublicApp } from './app';
 import { config } from './config';
-import { connect } from './db';
+import { connect, close } from './db';
+import { installShutdown } from './shutdown';
+import { startImportWorker } from './services/import-jobs';
 import { ensureDemoApp, ensureSuperadmin } from './bootstrap';
 import { logStartupProblems, runStartupChecks } from './startup';
 import { runDemoStartupChecks } from './demo/startup';
@@ -29,15 +31,16 @@ async function main(): Promise<void> {
     logStartupProblems(startup);
   }
 
-  buildPublicApp({ mountGateway: config.gatewayPublic, startup }).listen(config.port, () => {
+  const publicServer = buildPublicApp({ mountGateway: config.gatewayPublic, startup }).listen(config.port, () => {
     console.log(`menagerai listening on :${config.port} (base ${config.baseUrl})`);
     if (config.gatewayPublic) console.log('  /gateway/verify also served on the public app (GATEWAY_PUBLIC=true)');
   });
 
   // /gateway/verify on a dedicated internal-only port — see config.gatewayPort.
-  buildGatewayApp().listen(config.gatewayPort, () => {
+  const gatewayServer = buildGatewayApp().listen(config.gatewayPort, () => {
     console.log(`gateway verify (internal) listening on :${config.gatewayPort}`);
   });
+  installShutdown({ servers: [publicServer, gatewayServer], closeStore: close, stopWorker: startup.ok && !config.demoMode ? startImportWorker() : undefined });
 }
 
 main().catch((err) => {

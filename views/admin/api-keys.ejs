@@ -18,7 +18,7 @@
 <% } %>
 
 <div class="card">
-  <form method="post" action="/admin/api-keys" class="row">
+  <form method="post" action="/admin/api-keys" class="row"><%- include('../partials/csrf') %>
     <input name="name" maxlength="80" placeholder="<%= t('apiKeys.namePlaceholder') %>" style="flex:1 1 auto; min-width:0;" />
     <button type="submit" class="btn primary"><%= t('apiKeys.generate') %></button>
   </form>
@@ -45,7 +45,7 @@
         <td><%= k.last_used_at ? fmtTime(k.last_used_at) : t('apiKeys.never') %></td>
         <td class="act">
           <% if (!k.revoked_at) { %>
-            <form method="post" action="/admin/api-keys/<%= k._id %>/revoke" data-confirm="<%= t('apiKeys.revokeConfirm') %>">
+            <form method="post" action="/admin/api-keys/<%= k._id %>/revoke" data-confirm="<%= t('apiKeys.revokeConfirm') %>"><%- include('../partials/csrf') %>
               <button class="danger"><%= t('apiKeys.revoke') %></button>
             </form>
           <% } %>

@@ -70,7 +70,8 @@ export async function findLiveKeyByHash(hash: string): Promise<ApiKey | null> {
 
 // Throttled last-used stamp: only writes when the recorded time is older than
 // `minIntervalMs`, so a chatty integration doesn't cause a write per request.
-export async function touchLastUsed(id: ObjectId, now: Date, minIntervalMs = 60_000): Promise<void> {
+export const LAST_USED_INTERVAL_MS = 60_000;
+export async function touchLastUsed(id: ObjectId, now: Date, minIntervalMs = LAST_USED_INTERVAL_MS): Promise<void> {
   await col.apiKeys.updateOne(
     { _id: id, $or: [{ last_used_at: null }, { last_used_at: { $lt: new Date(now.getTime() - minIntervalMs) } }] },
     { $set: { last_used_at: now } },

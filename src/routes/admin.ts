@@ -3,16 +3,18 @@ import multer from 'multer';
 import { ObjectId } from 'mongodb';
 import { flash } from '../flash';
 import { col } from '../db';
-import { decide } from '../decide';
+import { decideFrom } from '../decide';
 import { requireAdmin } from '../middleware/auth';
+import { adminCsrf, validateAdminCsrf } from '../middleware/csrf';
 import { config } from '../config';
 import { managementConfigured } from '../idp/config';
-import { buildHeatmap, dailyCountsForApp, dailyCountsForUser, heatmapSinceDay, topAppsForUser, topUsersForApp, topAppsByActivity, topUsersByActivity, DASHBOARD_RANK_DAYS, RankBoost } from '../usage';
+import { dashboardActivitySnapshot, buildHeatmap, dailyCountsForApp, dailyCountsForUser, heatmapSinceDay, topAppsForUser, topUsersForApp, topAppsByActivity, topUsersByActivity, DASHBOARD_RANK_DAYS, RankBoost } from '../usage';
 import { fetchAppLlmDaily, fetchUserLlmDaily, fetchAllAppLlmTotals, fetchAllUserLlmTotals, sumWindow, llmConfigured, llmUserConfigured, LlmDailyRow } from '../llm';
 import { decodeCsvBuffer, parseCsvRows, parseRoster } from '../admin-logic';
 import { ApiError, NotFoundError } from '../services/errors';
 import { isSuperadmin, PROTECTED_ROLE } from '../services/common';
 import * as usersSvc from '../services/users';
+import { createImportJob, getImportJob, resumeImportJob } from '../services/import-jobs';
 import * as rolesSvc from '../services/roles';
 import * as appsSvc from '../services/apps';
 import * as groupsSvc from '../services/app-groups';
@@ -23,11 +25,12 @@ import { swaggerAssetsPath, swaggerHtml } from '../api/docs';
 
 // Batch user import accepts a small CSV in memory; cap the size and the
 // row count so a stray upload can't exhaust memory or hammer Logto.
-const importUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024 } });
+const importUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 10, fieldSize: 16 * 1024, parts: 12 } });
 const IMPORT_MAX_ROWS = 5000;
 
 export const adminRouter = Router();
 adminRouter.use(requireAdmin);
+adminRouter.use(adminCsrf);
 
 // Expose the active path so the sidebar can highlight the current section
 // (read in partials/head via res.locals). The sidebar itself shows for any
@@ -112,17 +115,42 @@ function llmPeaks(maps: (LlmByDay | null)[]): { spendCents: number; tokens: numb
 // Fragment routes render a bare partial. They answer with a status even on an
 // unexpected error, so the loader shows its warning instead of spinning forever;
 // a null model is a 404.
-async function sendLlmFragment(res: Response, view: string, build: () => Promise<object | null>): Promise<void> {
-  try {
+export async function sendLlmFragment(res: Response, view: string, build: () => Promise<object | null>): Promise<void> {
+  let closed = res.destroyed || res.writableEnded;
+  let expired = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let close!: () => void;
+  const stop = new Promise<null>((resolve) => {
+    close = () => { closed = true; resolve(null); };
+    res.once('close', close);
+    timer = setTimeout(() => { expired = true; resolve(null); }, config.llmTimeoutMs);
+  });
+  const live = () => !closed && !expired && !res.destroyed && !res.writableEnded;
+  // Closing a viewer only releases its response; shared proxy pulls keep their
+  // own deadline/lease and populate the cache for other viewers when they finish.
+  const work = (async () => {
+    if (!live()) return null;
     const model = await build();
-    if (!model) {
-      res.status(404).send('Not found');
-      return;
-    }
-    res.render(view, model);
+    if (!live()) return null;
+    if (!model) return { status: 404, html: 'Not found' };
+    const html = await new Promise<string>((resolve, reject) => {
+      res.render(view, model, (err: Error | null, html: string) => err ? reject(err) : resolve(html));
+    });
+    return { status: 200, html };
+  })();
+  try {
+    const result = await Promise.race([work, stop]);
+    if (closed || res.destroyed || res.writableEnded) return;
+    if (expired) res.status(504).send('LLM fragment deadline exceeded');
+    else if (result) res.status(result.status).send(result.html);
   } catch (err) {
-    console.error('LLM fragment error', err);
-    res.status(500).send('Internal error');
+    if (live()) {
+      console.error('LLM fragment error', err);
+      res.status(500).send('Internal error');
+    }
+  } finally {
+    clearTimeout(timer);
+    res.removeListener('close', close);
   }
 }
 
@@ -204,6 +232,7 @@ async function buildDashboard(now: number, withLlm: boolean) {
   // ranking (rank window) and the winner heatmaps (heatmap window) share one pull.
   const loadSince = heatSince < rankSince ? heatSince : rankSince;
   const limit = config.dashboardTopLimit;
+  const activity = await dashboardActivitySnapshot(loadSince);
 
   // Composite ranking: activity + a bounded LLM boost, scored across ALL entities
   // before cutting to the top N. LLM totals reuse the cached row pull (no extra
@@ -228,8 +257,8 @@ async function buildDashboard(now: number, withLlm: boolean) {
     withLlm ? safeTotals(fetchAllUserLlmTotals(loadSince, rankSince), () => { userLlmDown = true; }) : new Map() as LlmTotals,
   ]);
   const [topApps, topUsers] = await Promise.all([
-    topAppsByActivity(rankSince, limit, rankBoost(appTotals)),
-    topUsersByActivity(rankSince, limit, rankBoost(userTotals)),
+    topAppsByActivity(rankSince, limit, rankBoost(appTotals), activity),
+    topUsersByActivity(rankSince, limit, rankBoost(userTotals), activity),
   ]);
   // The intro copy reflects whether the RANKING used LLM data (rank window), which
   // is not the same as the per-card overlay having data (heatmap window): when
@@ -252,10 +281,10 @@ async function buildDashboard(now: number, withLlm: boolean) {
     ms.forEach((m) => m.forEach((v) => { if (v > n) n = v; }));
     return n;
   };
-  const [appCounts, userCounts] = await Promise.all([
-    Promise.all(topApps.map((a) => dailyCountsForApp(a.app_key, heatSince))),
-    Promise.all(topUsers.map((u) => dailyCountsForUser(u.user_id, heatSince))),
-  ]);
+  const trimCounts = (counts: Map<string, number> | undefined) =>
+    new Map([...(counts ?? [])].filter(([day]) => day >= heatSince));
+  const appCounts = topApps.map((a) => trimCounts(activity.appCounts.get(a.app_key)));
+  const userCounts = topUsers.map((u) => trimCounts(activity.userCounts.get(u.user_id)));
   // Shading anchors to the busiest day in the section, so cards stay comparable
   // against each other rather than each maxing out its own scale. The two
   // sections anchor separately: app cards count distinct users per day, user
@@ -358,7 +387,7 @@ adminRouter.get('/users/import', async (req, res) => {
   res.render('admin/users-import', { user: req.user, isAdmin: true, roles, managementConfigured: managementConfigured() });
 });
 
-adminRouter.post('/users/import', importUpload.single('file'), async (req, res) => {
+adminRouter.post('/users/import', importUpload.single('file'), validateAdminCsrf, async (req, res) => {
   if (!req.file || !req.file.buffer || req.file.buffer.length === 0) {
     return flash(res, '/admin/users/import', 'flash.importNoFile');
   }
@@ -380,6 +409,13 @@ adminRouter.post('/users/import', importUpload.single('file'), async (req, res) 
   }
 
   try {
+    if (req.get('X-Menagerai-Enhance') === '1') {
+      const job = await createImportJob(roster,
+        { role, autoRule, source: String(req.file.originalname || '').trim() },
+        actor(req), req.get('Idempotency-Key'));
+      res.status(202).json(job);
+      return;
+    }
     const { counts, problems, role: appliedRole } = await usersSvc.importRoster(
       roster,
       { role, autoRule, source: String(req.file.originalname || '').trim() },
@@ -391,6 +427,21 @@ adminRouter.post('/users/import', importUpload.single('file'), async (req, res) 
   }
 });
 
+// Progress reads/resumes never redirect: the enhanced form polls this exact ID.
+function failImportJob(res: Response, err: unknown): void {
+  if (err instanceof ApiError) { res.status(err.status).json({ error: err.i18nKey }); return; }
+  console.error('Import job handler failed');
+  res.status(500).json({ error: 'error.internal' });
+}
+adminRouter.get('/import-jobs/:id', async (req, res) => {
+  try { res.json(await getImportJob(req.params.id)); }
+  catch (err) { failImportJob(res, err); }
+});
+adminRouter.post('/import-jobs/:id/resume', async (req, res) => {
+  try { res.status(202).json(await resumeImportJob(req.params.id, actor(req))); }
+  catch (err) { failImportJob(res, err); }
+});
+
 adminRouter.get('/users/:id/llm', (req, res) =>
   sendLlmFragment(res, 'partials/activity', async () => {
     const id = oid(req.params.id);
@@ -398,21 +449,29 @@ adminRouter.get('/users/:id/llm', (req, res) =>
     return id && target ? buildActivity(userActivity(id, target.email), true) : null;
   }));
 
-adminRouter.get('/users/:id', async (req, res) => {
-  const id = oid(req.params.id);
-  if (!id) return res.status(404).send('Not found');
+async function userAccessPreview(idString: string) {
+  const id = oid(idString);
+  if (!id) return null;
   const target = await col.users.findOne({ _id: id });
-  if (!target) return res.status(404).send('Not found');
+  if (!target) return null;
   const [roles, apps] = await Promise.all([
     col.roles.find().sort({ key: 1 }).toArray(),
     col.apps.find({ status: 'active' }).sort({ name: 1 }).toArray(),
   ]);
-  // Access preview: what can this user reach? (binary)
-  const access: { app: string; allowed: boolean }[] = [];
-  for (const a of apps) {
-    const d = await decide(target, a.key);
-    access.push({ app: a.key, allowed: d.allowed });
-  }
+  const targetRoles = roles.filter((r) => (target.roles || []).includes(r.key));
+  const access = apps.map((a) => ({ app: a.key, allowed: decideFrom(target, a, targetRoles).allowed }));
+  return { id, target, roles, apps, access };
+}
+adminRouter.get('/users/:id/access-preview', async (req, res) => {
+  const preview = await userAccessPreview(req.params.id);
+  if (!preview) return res.status(404).send('Not found');
+  res.set({ 'Cache-Control': 'no-store', 'X-Menagerai-Fragment': 'access-preview' });
+  res.render('partials/user-access-preview', preview);
+});
+adminRouter.get('/users/:id', async (req, res) => {
+  const preview = await userAccessPreview(req.params.id);
+  if (!preview) return res.status(404).send('Not found');
+  const { id, target, roles, apps, access } = preview;
   // Usage: most-used apps + an activity heatmap (apps active per day).
   const [topApps, activity] = await Promise.all([
     topAppsForUser(target._id as ObjectId, config.usageTopLimit),
@@ -441,7 +500,7 @@ adminRouter.post('/users/:id/roles', async (req, res) => {
   const base = `/admin/users/${req.params.id}`;
   try {
     await usersSvc.setRoles(req.params.id, req.body.roles, actor(req));
-    flash(res, base, 'flash.rolesUpdated');
+    flash(res, base, 'flash.rolesUpdated', undefined, undefined, { url: base + '/access-preview', target: 'userAccessPreview' });
   } catch (err) {
     fail(res, base, err);
   }
@@ -592,22 +651,39 @@ adminRouter.post('/apps', async (req, res) => {
   }
 });
 
+adminRouter.get('/app-groups/order', async (_req, res) => {
+  res.set('Cache-Control', 'no-store').json({ keys: (await groupsSvc.listGroups()).map((group) => group.key) });
+});
+
 adminRouter.get('/apps/:key/llm', (req, res) =>
   sendLlmFragment(res, 'partials/activity', async () => {
     const app = await col.apps.findOne({ key: req.params.key });
     return app ? buildActivity(appActivity(app.key), true) : null;
   }));
 
+async function appAccessPreview(key: string) {
+  const app = await col.apps.findOne({ key });
+  if (!app) return null;
+  const [users, roles] = await Promise.all([
+    col.users.find({ status: 'active' }).toArray(),
+    col.roles.find().toArray(),
+  ]);
+  const byRole = new Map(roles.map((r) => [r.key, r]));
+  const access = users.filter((u) => decideFrom(u, app,
+    (u.roles || []).flatMap((key) => { const r = byRole.get(key); return r ? [r] : []; }),
+  ).allowed).map((u) => ({ email: u.email }));
+  return { app, access };
+}
+adminRouter.get('/apps/:key/access-preview', async (req, res) => {
+  const preview = await appAccessPreview(req.params.key);
+  if (!preview) return res.status(404).send('Not found');
+  res.set({ 'Cache-Control': 'no-store', 'X-Menagerai-Fragment': 'access-preview' });
+  res.render('partials/app-access-preview', preview);
+});
 adminRouter.get('/apps/:key', async (req, res) => {
-  const app = await col.apps.findOne({ key: req.params.key });
-  if (!app) return res.status(404).send('Not found');
-  // Who can access this app? (binary)
-  const users = await col.users.find({ status: 'active' }).toArray();
-  const access: { email: string }[] = [];
-  for (const u of users) {
-    const d = await decide(u, app.key);
-    if (d.allowed) access.push({ email: u.email });
-  }
+  const preview = await appAccessPreview(req.params.key);
+  if (!preview) return res.status(404).send('Not found');
+  const { app, access } = preview;
   // Usage: power users + an activity heatmap (users active per day).
   const [topUsers, activity, groups] = await Promise.all([
     topUsersForApp(app.key, config.usageTopLimit),
@@ -630,7 +706,7 @@ adminRouter.post('/apps/:key', async (req, res) => {
       { name: req.body.name, description: req.body.description, status: req.body.status, public_paths: req.body.public_paths, default_base_url: req.body.default_base_url, group: req.body.group },
       actor(req),
     );
-    flash(res, base, 'flash.appUpdated');
+    flash(res, base, 'flash.appUpdated', undefined, undefined, { url: base + '/access-preview', target: 'appAccessPreview' });
   } catch (err) {
     fail(res, base, err);
   }

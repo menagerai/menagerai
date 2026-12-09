@@ -1,14 +1,15 @@
-import { Request, Router } from 'express';
+import { NextFunction, Request, Response, Router } from 'express';
+import { accessRateLimit } from '../middleware/rate-limit';
 import { col } from '../db';
-import { decide } from '../decide';
+import { decide, decideFrom } from '../decide';
 import { getIdentityProvider } from '../idp';
-import { ttlCache } from '../ttl-cache';
+import { authReadCache } from '../auth-read-cache';
 
 export const accessRouter = Router();
 
 // Small cache so repeated checks for the same token don't hit Logto each time.
 const TOKEN_TTL = 60_000;
-const tokenCache = ttlCache<string, string>(TOKEN_TTL);
+const tokenCache = authReadCache<string, string | null>(TOKEN_TTL, 1000, value => value !== null);
 
 function bearer(req: Request): string | null {
   const h = req.get('authorization') || '';
@@ -16,12 +17,10 @@ function bearer(req: Request): string | null {
 }
 
 async function subjectFromToken(token: string): Promise<string | null> {
-  const hit = tokenCache.get(token);
-  if (hit) return hit;
-  const info = await getIdentityProvider()?.userinfo(token);
-  if (!info) return null;
-  tokenCache.set(token, info.sub);
-  return info.sub;
+  return tokenCache.read(token, async () => {
+    const sub = (await getIdentityProvider()?.userinfo(token))?.sub;
+    return typeof sub === 'string' && sub ? sub : null;
+  });
 }
 
 // Coarse, gate-level access check: may this subject reach the app at all? The
@@ -33,25 +32,46 @@ async function checkOne(sub: string, appKey: string) {
   return { app: appKey, allowed: d.allowed };
 }
 
-// User-token mode: subject = the token's sub. See authorization-semantics §2.
-accessRouter.post('/api/access/check', async (req, res) => {
+// Resolve authentication before quota attribution; rotating credentials for the
+// same verified subject must not create fresh request budgets.
+async function requireSubject(req: Request, res: Response, next: NextFunction) {
   const token = bearer(req);
   if (!token) return res.status(401).json({ error: 'unauthenticated' });
   const sub = await subjectFromToken(token);
   if (!sub) return res.status(401).json({ error: 'invalid_token' });
+  res.locals.accessSubject = sub;
+  next();
+}
+
+// User-token mode: subject = the token's sub. See authorization-semantics §2.
+accessRouter.post('/api/access/check', requireSubject, accessRateLimit, async (req, res) => {
+  const sub = res.locals.accessSubject as string;
   const { app } = req.body || {};
-  if (!app) return res.status(400).json({ error: 'app required' });
+  if (typeof app !== 'string' || !app.trim()) return res.status(400).json({ error: 'app must be a non-empty string' });
   const result = await checkOne(sub, app);
   res.json({ subject: sub, ...result });
 });
 
-accessRouter.post('/api/access/batch-check', async (req, res) => {
-  const token = bearer(req);
-  if (!token) return res.status(401).json({ error: 'unauthenticated' });
-  const sub = await subjectFromToken(token);
-  if (!sub) return res.status(401).json({ error: 'invalid_token' });
-  const apps: string[] = Array.isArray(req.body?.apps) ? req.body.apps : [];
-  const results = await Promise.all(apps.map((a) => checkOne(sub, a)));
+accessRouter.post('/api/access/batch-check', (req, res, next) => {
+  if (!bearer(req)) return res.status(401).json({ error: 'unauthenticated' });
+  const apps: unknown = req.body?.apps;
+  if (!Array.isArray(apps) || apps.length > 200 || apps.some(a => typeof a !== 'string' || !a.trim())) {
+    return res.status(400).json({ error: 'apps must be an array of at most 200 non-empty strings' });
+  }
+  next();
+}, requireSubject, accessRateLimit, async (req, res) => {
+  const apps = req.body.apps as string[];
+  const sub = res.locals.accessSubject as string;
+  if (!apps.length) return res.json({ subject: sub, results: [] });
+  const keys = [...new Set(apps as string[])];
+  const [user, appDocs] = await Promise.all([
+    col.users.findOne({ logto_user_id: sub }),
+    col.apps.find({ key: { $in: keys } }).toArray(),
+  ]);
+  const roles = user?.status === 'active'
+    ? await col.roles.find({ key: { $in: user.roles || [] } }).toArray() : [];
+  const byKey = new Map(appDocs.map(app => [app.key, app]));
+  const results = (apps as string[]).map(app => ({ app, allowed: decideFrom(user, byKey.get(app) || null, roles).allowed }));
   res.json({ subject: sub, results });
 });
 

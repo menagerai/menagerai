@@ -55,14 +55,24 @@ export function sessionExpired(s: Pick<SessionDoc, 'expires_at' | 'absolute_expi
 
 // Returns the session doc if valid, sliding the idle expiry forward (at most
 // once per ~5 min to avoid a write on every request). Enforces the absolute cap.
+export type SessionResolution =
+  | { status: 'active'; session: SessionDoc }
+  | { status: 'missing' | 'revoked' | 'expired'; session: null };
+
 export async function touchSession(id: string, meta: SessionMeta = {}): Promise<SessionDoc | null> {
+  return (await resolveSession(id, meta)).session;
+}
+
+// One authoritative read classifies all outcomes, including the revoked
+// tombstone needed for forced interactive login. No second miss-path lookup.
+export async function resolveSession(id: string, meta: SessionMeta = {}): Promise<SessionResolution> {
   const s = await col.sessions.findOne({ _id: id });
-  if (!s) return null;
-  if (s.revoked_at) return null; // revoked tombstone — treat as no session
+  if (!s) return { status: 'missing', session: null };
+  if (s.revoked_at) return { status: 'revoked', session: null };
   const now = Date.now();
   if (sessionExpired(s, now)) {
     await col.sessions.deleteOne({ _id: id });
-    return null;
+    return { status: 'expired', session: null };
   }
   const set: Partial<SessionDoc> = {};
   const nextIdle = now + config.session.idleSeconds * 1000;
@@ -89,7 +99,7 @@ export async function touchSession(id: string, meta: SessionMeta = {}): Promise<
       console.error('touchSession refresh failed', err);
     });
   }
-  return s;
+  return { status: 'active', session: s };
 }
 
 export async function destroySession(id: string): Promise<void> {

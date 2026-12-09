@@ -7,13 +7,13 @@
   <div class="muted"><%= t('app.basePath') %>: <code><%= app.base_path %></code> · <%= t('app.authMode') %>: <%= app.auth_mode %></div>
   <p><%= t('app.proxySecretLabel') %></p>
   <p><code id="secret" style="user-select:all"><%= app.proxy_secret %></code></p>
-  <form method="post" action="/admin/apps/<%= app.key %>/regenerate-secret" data-confirm="<%= t('app.regenerateConfirm') %>">
+  <form method="post" action="/admin/apps/<%= app.key %>/regenerate-secret" data-confirm="<%= t('app.regenerateConfirm') %>"><%- include('../partials/csrf') %>
     <button class="danger"><%= t('app.regenerate') %></button>
   </form>
 </div>
 
 <h2><%= t('app.configuration') %></h2>
-<form class="card" method="post" action="/admin/apps/<%= app.key %>">
+<form class="card" method="post" action="/admin/apps/<%= app.key %>"><%- include('../partials/csrf') %>
   <p><label><%= t('app.name') %><br /><input name="name" value="<%= app.name %>" style="width:320px" /></label></p>
   <p><label><%= t('app.description') %><br /><input name="description" value="<%= app.description || '' %>" style="width:420px" /></label></p>
   <p><label><%= t('app.group') %>
@@ -46,7 +46,7 @@
 </form>
 
 <h2><%= t('app.renameKey') %></h2>
-<form class="card row" method="post" action="/admin/apps/<%= app.key %>/rename" data-confirm="<%= t('app.renameConfirm', { key: app.key }) %>">
+<form class="card row" method="post" action="/admin/apps/<%= app.key %>/rename" data-confirm="<%= t('app.renameConfirm', { key: app.key }) %>"><%- include('../partials/csrf') %>
   <label><%= t('app.renameKey') %>
     <%- include('../partials/info', { tip: t('app.newKeyTip') }) %>
     <input name="new_key" value="<%= app.key %>" pattern="[a-z0-9][a-z0-9_-]{0,63}" title="<%= t('app.newKeyTip') %>" required />
@@ -72,15 +72,6 @@
 </table>
 </div>
 
-<h2><%= t('app.whoCanAccess') %></h2>
-<div class="table-scroll">
-<table>
-  <thead><tr><th><%= t('app.colUser') %></th></tr></thead>
-  <tbody>
-    <% access.forEach(function(a){ %><tr><td><%= a.email %></td></tr><% }) %>
-    <% if (access.length === 0) { %><tr><td class="muted"><%= t('common.noneYet') %></td></tr><% } %>
-  </tbody>
-</table>
-</div>
+<%- include('../partials/app-access-preview') %>
 
 <%- include('../partials/foot') %>

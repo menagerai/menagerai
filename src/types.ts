@@ -1,5 +1,22 @@
 import { ObjectId } from 'mongodb';
 
+export interface ImportJob {
+  _id?: ObjectId;
+  key: string;
+  actor_user_id: string;
+  roster: { email: string; name: string }[];
+  options: { role?: string; autoRule?: boolean; source?: string };
+  status: 'queued' | 'running' | 'paused' | 'succeeded' | 'needs_review';
+  processed: number;
+  active_chunk: boolean;
+  lease_until: Date | null;
+  lease_owner?: string;
+  result: { counts: Record<string, number>; problems: { email: string; reason: string }[]; role: string | null; outcomes?: { email: string; status: string; userId?: string; idpUserId?: string }[] };
+  error?: string;
+  created_at: Date;
+  updated_at: Date;
+}
+
 export type UserStatus = 'pending' | 'active' | 'disabled';
 export type Effect = 'allow' | 'deny';
 

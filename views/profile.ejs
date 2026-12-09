@@ -32,6 +32,7 @@
               <a class="btn" href="/logout"><%= t('profile.signOut') %></a>
             <% } else { %>
               <form method="post" action="/profile/sessions/<%= encodeURIComponent(s.id) %>/revoke" data-confirm="<%= t('profile.revokeConfirm') %>">
+                <%- include('partials/csrf') %>
                 <button class="danger"><%= t('profile.revoke') %></button>
               </form>
             <% } %>

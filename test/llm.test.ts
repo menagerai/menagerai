@@ -171,13 +171,31 @@ describe('fetchAppLlmDaily', () => {
     expect(fetchFn.mock.calls.length).toBe(3);
   });
 
-  it('does not cache a failed pull: the next request retries', async () => {
+  it('backs off failed shared pulls briefly while keeping the failure visible', async () => {
+    vi.useFakeTimers();
+    try {
+      const failed = vi.fn(async () => { throw new Error('offline'); });
+      global.fetch = failed as never;
+      await expect(fetchUserLlmDaily('alice@x.com', SINCE)).rejects.toThrow('offline');
+      await expect(fetchUserLlmDaily('bob@x.com', SINCE)).rejects.toThrow('offline');
+      expect(failed).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      const recovered = installFetch();
+      expect(await fetchUserLlmDaily('alice@x.com', SINCE)).not.toBeNull();
+      expect(recovered).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('retries failed pulls after the bounded backoff', async () => {
+    vi.useFakeTimers();
     global.fetch = vi.fn(async () => {
       throw new Error('ECONNREFUSED');
     }) as unknown as typeof fetch;
     await expect(fetchAppLlmDaily('vividimage', SINCE)).rejects.toBeInstanceOf(LlmProxyError);
+    await vi.advanceTimersByTimeAsync(1000);
     installFetch();
     expect(await fetchAppLlmDaily('vividimage', SINCE)).not.toBeNull();
+    vi.useRealTimers();
   });
 
   it('wraps a transport failure in LlmProxyError', async () => {
@@ -192,17 +210,19 @@ describe('bounded spend-log pagination', () => {
   function deferredPages(totalPages: number) {
     const pending = new Map<number, { resolve: (response: Response) => void; reject: (err: Error) => void }>();
     const started: number[] = [];
-    const fn = vi.fn((url: string) => new Promise<Response>((resolve, reject) => {
+    const signals = new Map<number, AbortSignal>();
+    const fn = vi.fn((url: string, opts: { signal: AbortSignal }) => new Promise<Response>((resolve, reject) => {
       const page = Number(new URL(url).searchParams.get('page'));
+      signals.set(page, opts.signal);
       started.push(page);
       pending.set(page, { resolve, reject });
     }));
     global.fetch = fn as unknown as typeof fetch;
-    const finish = (page: number) => pending.get(page)!.resolve({
+    const finish = (page: number, capped = false) => pending.get(page)!.resolve({
       ok: true,
-      json: async () => ({ data: [{ ...ROWS[0], end_user: `page-${page}` }], total_pages: totalPages }),
+      json: async () => ({ data: [{ ...ROWS[0], end_user: `page-${page}` }], total_pages: totalPages, total_is_capped: capped }),
     } as Response);
-    return { started, pending, finish };
+    return { started, pending, finish, signals };
   }
 
   beforeEach(() => vi.useFakeTimers());
@@ -220,12 +240,14 @@ describe('bounded spend-log pagination', () => {
     cfg.config.llmMaxPages = cap;
     const pages = deferredPages(total);
     const pull = fetchAllUserLlmTotals(SINCE, SINCE);
+    const result = total > cap ? expect(pull).rejects.toThrow(/incomplete/i) : pull;
     for (const page of expected) {
       expect(pages.started).toContain(page);
       pages.finish(page);
       await vi.advanceTimersByTimeAsync(0);
     }
-    expect([...(await pull).keys()]).toEqual(expected.map((page) => `page-${page}`));
+    if (total > cap) await result;
+    else expect([...(await pull).keys()]).toEqual(expected.map((page) => `page-${page}`));
     expect(pages.started).toEqual(expected);
   });
 
@@ -240,6 +262,8 @@ describe('bounded spend-log pagination', () => {
     expect(pages.started).toEqual([1, 2, 3, 4]);
     pages.pending.get(2)!.reject(new Error('page two failed'));
     await vi.advanceTimersByTimeAsync(0);
+    expect(pages.signals.get(3)!.aborted).toBe(true);
+    expect(pages.signals.get(4)!.aborted).toBe(true);
     expect(settled).toBe(false);
     const joined = fetchAllUserLlmTotals(SINCE, SINCE);
     const joinedFailure = expect(joined).rejects.toThrow('page two failed');
@@ -252,9 +276,37 @@ describe('bounded spend-log pagination', () => {
     pages.pending.get(4)!.reject(new Error('page four failed'));
     await Promise.all([failure, joinedFailure]);
     expect(settled).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
     const retry = deferredPages(1);
     const retried = fetchAllUserLlmTotals(SINCE, SINCE);
     expect(retry.started).toEqual([1]); // no partial result was cached
+    retry.finish(1);
+    expect([...(await retried).keys()]).toEqual(['page-1']);
+  });
+
+  it('drains aborted siblings of a capped page before shared failure and retry', async () => {
+    const pages = deferredPages(8);
+    const pull = fetchAllUserLlmTotals(SINCE, SINCE);
+    const failure = expect(pull).rejects.toThrow(/incomplete.*capped/i);
+    let settled = false;
+    void pull.then(() => { settled = true; }, () => { settled = true; });
+    pages.finish(1);
+    await vi.advanceTimersByTimeAsync(0);
+    pages.finish(2, true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(pages.started).toEqual([1, 2, 3, 4]);
+    expect(pages.signals.get(3)!.aborted).toBe(true);
+    expect(pages.signals.get(4)!.aborted).toBe(true);
+    expect(settled).toBe(false);
+    const joined = expect(fetchUserLlmDaily('page-1', SINCE)).rejects.toThrow(/incomplete.*capped/i);
+    pages.finish(3);
+    pages.finish(4);
+    await Promise.all([failure, joined]);
+    expect(pages.started).toEqual([1, 2, 3, 4]);
+    await expect(fetchAllUserLlmTotals(SINCE, SINCE)).rejects.toThrow(/incomplete.*capped/i);
+    await vi.advanceTimersByTimeAsync(1000);
+    const retry = deferredPages(1);
+    const retried = fetchAllUserLlmTotals(SINCE, SINCE);
     retry.finish(1);
     expect([...(await retried).keys()]).toEqual(['page-1']);
   });
@@ -466,6 +518,179 @@ describe('fetchAllAppLlmTotals / fetchAllUserLlmTotals — composite-ranking mat
     cfg.config.llmProxyVendor = 'litellm';
     cfg.config.llmProxyUserKey = '';
     expect((await fetchAllUserLlmTotals(SINCE, SINCE)).size).toBe(0);
+  });
+});
+
+describe('completeness guards', () => {
+  it.each([1, 2])('rejects provider-capped spend page %s without caching success and retries after backoff', async (cappedPage) => {
+    vi.useFakeTimers();
+    let capped = true;
+    const fetchFn = vi.fn(async (url: string) => {
+      if (String(url).includes('/key/list')) return { ok: true, json: async () => ({ keys: KEYS, total_pages: 1 }) } as Response;
+      const page = Number(new URL(url).searchParams.get('page'));
+      return { ok: true, json: async () => ({ data: ROWS, total_pages: cappedPage, total_is_capped: capped && page === cappedPage }) } as Response;
+    });
+    global.fetch = fetchFn as never;
+    try {
+      await expect(fetchAllUserLlmTotals(SINCE, SINCE)).rejects.toThrow(/incomplete.*capped/i);
+      const calls = fetchFn.mock.calls.length;
+      await expect(fetchAppLlmDaily('vividimage', SINCE)).rejects.toThrow(/incomplete.*capped/i);
+      await expect(fetchUserLlmDaily('alice@x.com', SINCE)).rejects.toThrow(/incomplete.*capped/i);
+      expect(fetchFn.mock.calls.filter(([url]) => !String(url).includes('/key/list'))).toHaveLength(cappedPage);
+      capped = false;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect((await fetchAllUserLlmTotals(SINCE, SINCE)).get('alice@x.com')).toEqual({ spend: 12 * cappedPage, tokens: 1200 * cappedPage });
+      expect(fetchFn.mock.calls.length).toBeGreaterThan(calls);
+      expect(await fetchAppLlmDaily('vividimage', SINCE)).not.toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+  it('rejects capped alias enumeration rather than publishing partial app totals', async () => {
+    cfg.config.llmMaxPages = 1;
+    global.fetch = vi.fn(async (url: string) => ({ ok: true, json: async () => String(url).includes('/key/list')
+      ? { keys: KEYS, total_pages: 2 } : { data: ROWS, total_pages: 1 } })) as never;
+    try { await expect(fetchAllAppLlmTotals(SINCE, SINCE)).rejects.toThrow(/incomplete/i); }
+    finally { cfg.config.llmMaxPages = 50; }
+  });
+  it('rejects source row budget overflow even when reported pagination is complete', async () => {
+    global.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ data: Array(10_001).fill(ROWS[0]), total_pages: 1 }) })) as never;
+    await expect(fetchAllUserLlmTotals(SINCE, SINCE)).rejects.toThrow(/incomplete/i);
+  });
+  it('rejects oversized key inventories instead of retaining unbounded aliases', async () => {
+    global.fetch = vi.fn(async (url: string) => ({ ok: true, json: async () => String(url).includes('/key/list')
+      ? { keys: Array.from({ length: 5001 }, (_, i) => ({ token: `hash-${i}`, key_alias: 'vividimage' })), total_pages: 1 }
+      : { data: ROWS, total_pages: 1 } })) as never;
+    await expect(fetchAllAppLlmTotals(SINCE, SINCE)).rejects.toThrow(/incomplete/i);
+  });
+  it.each([NaN, -1, 1.5, 'bad', undefined, null, true])('rejects invalid total_pages %s', async (total_pages) => {
+    global.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ data: ROWS, total_pages }) })) as never;
+    await expect(fetchAllUserLlmTotals(SINCE, SINCE)).rejects.toThrow(/incomplete/i);
+  });
+});
+
+describe('derived spend snapshots', () => {
+  function countDailyVisits() {
+    let visits = 0;
+    const original = Map.prototype.values;
+    const spy = vi.spyOn(Map.prototype, 'values').mockImplementation(function (this: Map<unknown, unknown>) {
+      const iterator = original.call(this);
+      const next = iterator.next.bind(iterator);
+      iterator.next = () => {
+        const result = next();
+        const value = result.value;
+        if (!result.done && value && typeof value === 'object' && 'totalTokens' in value) visits++;
+        return result;
+      };
+      return iterator;
+    });
+    return { count: () => visits, reset: () => { visits = 0; }, restore: () => spy.mockRestore() };
+  }
+  it('bounds actual aggregate visits across warm dashboard, user/app cards and details', async () => {
+    const data = Array.from({ length: 2000 }, (_, i) => ({
+      ...ROWS[0], startTime: `2026-09-${String(10 + i % 10).padStart(2, '0')}T12:00:00Z`,
+      api_key: `hash-${Math.floor(i / 10)}`, end_user: `person-${Math.floor(i / 10)}`, spend: 1, total_tokens: 10,
+    }));
+    global.fetch = vi.fn(async (url: string) => ({ ok: true, json: async () => String(url).includes('/key/list')
+      ? { keys: Array.from({ length: 200 }, (_, i) => ({ token: `hash-${i}`, key_alias: `app-${i}` })), total_pages: 1 }
+      : { data, total_pages: 1 } })) as never;
+    for (const since of [SINCE, '2026-09-15']) {
+      await fetchAllUserLlmTotals(SINCE, since);
+      await fetchAllAppLlmTotals(SINCE, since);
+    }
+    const visits = countDailyVisits();
+    try {
+      for (let card = 0; card < 20; card++) {
+        for (const since of [SINCE, '2026-09-15']) {
+          expect((await fetchAllUserLlmTotals(SINCE, since)).size).toBe(200);
+          expect((await fetchAllAppLlmTotals(SINCE, since)).get('app-199')).toEqual({ spend: since === SINCE ? 10 : 5, tokens: since === SINCE ? 100 : 50 });
+        }
+        await fetchUserLlmDaily(`person-${card}`, SINCE);
+        await fetchAppLlmDaily(`app-${card}`, SINCE);
+      }
+      // Only the requested identities' 10 daily buckets may be visited, not
+      // every identity/day aggregate again for each card's ranking material.
+      expect(visits.count()).toBeLessThanOrEqual(400);
+    } finally { visits.restore(); }
+  });
+  it('retains only four LRU windows per identity index and isolates returned mutations', async () => {
+    installFetch();
+    const windows = [SINCE, '2026-09-10', '2026-09-11', '2026-09-12'];
+    for (const since of windows) await fetchAllUserLlmTotals(SINCE, since);
+    const visits = countDailyVisits();
+    try {
+      const own = await fetchAllUserLlmTotals(SINCE, SINCE); // refresh oldest
+      own.get('alice@x.com')!.spend = 999;
+      own.clear();
+      expect((await fetchAllUserLlmTotals(SINCE, SINCE)).get('alice@x.com')!.spend).toBe(12);
+      expect(visits.count()).toBe(0);
+      await fetchAllUserLlmTotals(SINCE, '2026-09-13'); // evict 09-10
+      visits.reset();
+      await fetchAllUserLlmTotals(SINCE, SINCE);
+      expect(visits.count()).toBe(0);
+      await fetchAllUserLlmTotals(SINCE, '2026-09-10');
+      expect(visits.count()).toBeGreaterThan(0);
+      // Switching the configured identity cannot reuse end_user's totals.
+      cfg.config.llmProxyUserKey = 'user_id';
+      const internal = await fetchAllUserLlmTotals(SINCE, SINCE);
+      expect(internal.has('alice@x.com')).toBe(false);
+      expect(internal.get('u1')).toEqual({ spend: 12, tokens: 1200 });
+    } finally { visits.restore(); }
+  });
+  it('invalidates derived app totals when aliases refresh while a wider snapshot is still live', async () => {
+    vi.useFakeTimers();
+    let alias = 'old-app';
+    const fetchFn = vi.fn(async (url: string) => ({ ok: true, json: async () => String(url).includes('/key/list')
+      ? { keys: [{ token: 'HASH_A', key_alias: alias }], total_pages: 1 }
+      : { data: ROWS, total_pages: 1 } }));
+    global.fetch = fetchFn as never;
+    try {
+      await fetchAllAppLlmTotals(SINCE, SINCE);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await fetchAllAppLlmTotals('2026-08-01', SINCE)).get('old-app')!.spend).toBe(3.5);
+      alias = 'new-app';
+      await vi.advanceTimersByTimeAsync(30_001);
+      const refreshed = await fetchAllAppLlmTotals('2026-08-01', SINCE);
+      expect(refreshed.has('old-app')).toBe(false);
+      expect(refreshed.get('new-app')).toEqual({ spend: 3.5, tokens: 350 });
+      expect(fetchFn.mock.calls.filter(([url]) => String(url).includes('/spend/'))).toHaveLength(2);
+    } finally { vi.useRealTimers(); }
+  });
+  it('never reuses derived windows across timezone changes or a local-day rollover', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-12T23:59:50Z'));
+    const data = [
+      { ...ROWS[0], startTime: '2026-09-11T23:30:00Z', spend: 2 },
+      { ...ROWS[0], startTime: '2026-09-13T00:00:00Z', spend: 7 },
+    ];
+    const fetchFn = vi.fn(async () => ({ ok: true, json: async () => ({ data, total_pages: 1 }) }));
+    global.fetch = fetchFn as never;
+    try {
+      expect((await fetchAllUserLlmTotals(SINCE, '2026-09-12')).size).toBe(0);
+      cfg.config.timezone = 'Asia/Shanghai';
+      expect((await fetchAllUserLlmTotals(SINCE, '2026-09-12')).get('alice@x.com')!.spend).toBe(9);
+      cfg.config.timezone = 'UTC';
+      expect((await fetchAllUserLlmTotals(SINCE, '2026-09-12')).size).toBe(0);
+      await vi.advanceTimersByTimeAsync(20_000); // still within TTL, new UTC day
+      expect((await fetchAllUserLlmTotals(SINCE, '2026-09-12')).get('alice@x.com')!.spend).toBe(7);
+      expect(fetchFn).toHaveBeenCalledTimes(3);
+    } finally { vi.useRealTimers(); }
+  });
+  it('reuses a complete covering window for later narrower detail requests', async () => {
+    const fetchFn = installFetch();
+    await fetchUserLlmDaily('alice@x.com', '2026-08-01');
+    expect(await fetchUserLlmDaily('alice@x.com', '2026-09-11')).toEqual([{ day: '2026-09-11', spend: 11, totalTokens: 1100 }]);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+  it('normalizes dates once across user/app cards and rankings', async () => {
+    installFetch();
+    await fetchUserLlmDaily('alice@x.com', SINCE);
+    const parse = vi.spyOn(Date, 'parse');
+    try {
+      await Promise.all([
+        fetchUserLlmDaily('bob@x.com', SINCE), fetchAppLlmDaily('vividimage', SINCE),
+        fetchAllUserLlmTotals(SINCE, SINCE), fetchAllAppLlmTotals(SINCE, SINCE),
+      ]);
+      expect(parse).not.toHaveBeenCalled();
+    } finally { parse.mockRestore(); }
   });
 });
 

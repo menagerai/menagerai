@@ -62,6 +62,7 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    stop_grace_period: 40s
     environment:
       DEMO_MODE: "true"
       DEMO_SECRET: "${DEMO_SECRET:?set DEMO_SECRET (>=16 chars)}"

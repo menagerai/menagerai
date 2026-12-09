@@ -2,7 +2,7 @@ import { ObjectId } from 'mongodb';
 import { col } from './db';
 import { config } from './config';
 import { AppDoc, Decision, Role, User } from './types';
-import { ttlCache } from './ttl-cache';
+import { authReadCache } from './auth-read-cache';
 
 /**
  * The single authorization decision — PURE and total. All callers funnel here.
@@ -43,66 +43,67 @@ export function decideFrom(user: User | null, app: AppDoc | null, roleDocs: Role
   return { allowed: false, reason: 'no_grant' };
 }
 
-// IO wrapper: fetch the app + the user's roles, then delegate to decideFrom.
-// The two lookups are independent, so run them in parallel; the app doc comes
-// from the shared registry cache (see appCached) so a decision-cache miss does
-// not re-hit Mongo for an app the verify handler already resolved.
+// IO wrapper for access checks. Fetch independent authoritative app/role reads
+// in parallel. The gateway supplies its already-resolved app to decideCached.
 export async function decide(user: User | null, appKey: string): Promise<Decision> {
   if (!user || user.status !== 'active') return decideFrom(user, null, []);
   const [app, roleDocs] = await Promise.all([
-    appCached(appKey),
-    col.roles.find({ key: { $in: user.roles || [] } }).toArray(),
+    appCached(appKey, true),
+    freshRoles(user),
   ]);
   return decideFrom(user, app, roleDocs);
 }
 
-// ---- App-registry cache for the verify hot path ----
-// Every verify resolves the app doc (status, public_paths, proxy_secret). Cache
-// it briefly so the hottest path in the system makes at most one apps.findOne
-// per app per TTL instead of one (or two) per request. Evicted wholesale on any
-// app/role edit via evictAll().
-const appCache = ttlCache<string, AppDoc | null>(config.appCacheTtlMs);
+// Optional process-local caches remain available to non-enforcement consumers.
+// Enforcement callers explicitly use authoritative reads below, since a local
+// eviction alone cannot invalidate a separate web/verifier process.
+const appCache = authReadCache<string, AppDoc | null>(config.appCacheTtlMs);
 
-export async function appCached(appKey: string): Promise<AppDoc | null> {
-  const hit = appCache.get(appKey);
-  if (hit !== undefined) return hit;
-  const app = await col.apps.findOne({ key: appKey });
-  appCache.set(appKey, app);
-  return app;
+// There is no shared transactional cache revision in the collection contract.
+// Enforcement therefore shares only overlapping authoritative reads (TTL=0),
+// never trusting a process-local TTL across requests. This works for SQLite and
+// Mongo, including edits made by the separate web/verifier processes. Reads
+// already in flight can linearize before a concurrent mutation; later waves
+// always hit the store. Bounded pending maps do not require an external service.
+const freshAppCache = authReadCache<string, AppDoc | null>(0);
+const freshUserCache = authReadCache<string, User | null>(0);
+const freshRoleCache = authReadCache<string, Role[]>(0);
+function freshRoles(user: User): Promise<Role[]> {
+  const keys = [...new Set(user.roles || [])].sort();
+  return freshRoleCache.read(JSON.stringify(keys), () => col.roles.find({ key: { $in: keys } }).toArray());
 }
 
-// ---- Session→user micro-cache for loadUser ----
-// loadUser must always read the session (that IS the auth check), but the user
-// doc it resolves changes rarely. Cache it for a short TTL keyed by user id, so
-// back-to-back requests from the same user skip the users.findOne. Evicted
-// instantly on any user change via evictUser().
-const userCache = ttlCache<string, User | null>(config.userCacheTtlMs);
+export async function appCached(appKey: string, authoritative = false): Promise<AppDoc | null> {
+  // Runtime callers must not turn an app identifier into a store query operator.
+  if (typeof appKey !== 'string' || !appKey.trim()) return null;
+  return (authoritative ? freshAppCache : appCache).read(appKey, () => col.apps.findOne({ key: appKey }));
+}
 
-export async function userCached(userId: ObjectId): Promise<User | null> {
+// Optional user micro-cache. loadUser uses the authoritative wave-only variant,
+// so a remote account disable or role rename cannot hide behind a local TTL.
+const userCache = authReadCache<string, User | null>(config.userCacheTtlMs);
+
+export async function userCached(userId: ObjectId, authoritative = false): Promise<User | null> {
   const key = String(userId);
-  const hit = userCache.get(key);
-  if (hit !== undefined) return hit;
-  const user = await col.users.findOne({ _id: userId });
-  userCache.set(key, user);
-  return user;
+  return (authoritative ? freshUserCache : userCache).read(key, () => col.users.findOne({ _id: userId }));
 }
 
-// ---- Short-lived in-process decision cache for the gateway hot path ----
-const cache = ttlCache<string, Decision>(config.decisionCacheTtlMs);
+// Optional decision cache; gateway enforcement supplies an authoritative app.
+const cache = authReadCache<string, Decision>(config.decisionCacheTtlMs);
 
 function cacheKey(userId: string, appKey: string): string {
   return `${userId}::${appKey}`;
 }
 
-// Keyed by user id (the decision depends on user + app, not the specific
-// session), so eviction on disable/grant-change is exact.
-export async function decideCached(user: User, appKey: string): Promise<Decision> {
+// Supplying the resolved app opts into fresh role reads and pure evaluation.
+// The legacy local-cache mode is not used by enforcement routes.
+export async function decideCached(user: User, appKey: string, authoritativeApp?: AppDoc): Promise<Decision> {
+  if (authoritativeApp) {
+    const roles = user.status === 'active' ? await freshRoles(user) : [];
+    return decideFrom(user, authoritativeApp, roles);
+  }
   const key = cacheKey(String(user._id), appKey);
-  const hit = cache.get(key);
-  if (hit) return hit;
-  const decision = await decide(user, appKey);
-  cache.set(key, decision);
-  return decision;
+  return cache.read(key, () => decide(user, appKey));
 }
 
 // Proactive eviction on offboarding / grant changes so it is instant rather
@@ -112,12 +113,27 @@ export function evictUser(userId: string): void {
   const prefix = `${userId}::`;
   cache.deleteWhere((key) => key.startsWith(prefix));
   userCache.delete(userId);
+  freshUserCache.delete(userId);
 }
 
-// Called on any app or role edit. Clears decisions (they depend on both) and the
-// app-registry cache so an app status/secret/public-path change is picked up
-// immediately rather than after the TTL.
+// App metadata does not invalidate other apps, users, or role-derived decisions.
+export function evictApp(appKey: string, decisions = true): void {
+  appCache.delete(appKey);
+  freshAppCache.delete(appKey);
+  if (decisions) cache.deleteWhere(key => key.endsWith(`::${appKey}`));
+}
+
+export function evictRoles(): void {
+  cache.clear();
+  freshRoleCache.clear();
+}
+
+// Cascades rewrite user references too, so global invalidation includes users.
 export function evictAll(): void {
   cache.clear();
   appCache.clear();
+  userCache.clear();
+  freshAppCache.clear();
+  freshUserCache.clear();
+  freshRoleCache.clear();
 }

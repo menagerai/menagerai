@@ -4,6 +4,7 @@ import { col } from '../db';
 import { evictAll, evictUser } from '../decide';
 import { clearUsageDedup } from '../usage';
 import { seedDemo } from './seed';
+import { pauseImportJobs } from '../services/import-jobs';
 
 // The demo auto-reset lifecycle. State machine (module-level — safe because the
 // demo runs as a single `server-all` process serving both the public and verify
@@ -27,7 +28,7 @@ let resetting = false;
 // deletion loop in performReset). The rest don't gate identity, so their order is
 // incidental.
 function allCollections() {
-  return [col.sessions, col.users, col.roles, col.apps, col.emailRules, col.audit, col.usageDaily, col.apiKeys];
+  return [col.sessions, col.users, col.roles, col.apps, col.emailRules, col.audit, col.usageDaily, col.apiKeys, col.importJobs];
 }
 
 // Epoch ms when the next reset will fire, or null when idle. Surfaced to the
@@ -60,6 +61,7 @@ export async function performReset(): Promise<void> {
     timer = null;
   }
   try {
+    const resumeImports = await pauseImportJobs();
     // Snapshot user ids BEFORE the wipe so we can evict their userCache entries
     // (evictAll clears the decision + app caches but not the per-user cache).
     const priorUserIds = (await col.users.find({}).project({ _id: 1 }).toArray()).map((u) => String(u._id));
@@ -73,6 +75,7 @@ export async function performReset(): Promise<void> {
     evictAll(); // decision + app-registry caches
     for (const id of priorUserIds) evictUser(id); // per-user micro-cache
     clearUsageDedup(); // in-process usage write-suppression set
+    resumeImports();
   } finally {
     resetAtMs = null;
     timer = null;

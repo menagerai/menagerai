@@ -17,12 +17,16 @@ export function inferLevel(msg: string): FlashLevel {
   return 'success';
 }
 
-export function flash(res: Response, base: string, key: string, vars?: Record<string, string | number>, level?: FlashLevel): void {
+export function flash(res: Response, base: string, key: string, vars?: Record<string, string | number>, level?: FlashLevel, accessPreview?: { url: string; target: string }): void {
   // res.locals.t is set by the i18n middleware in normal requests; fall back to
   // the default locale when it is absent (e.g. unit tests mount the bare router).
   const t = res.locals?.t as ((k: string, v?: Record<string, string | number>) => string) | undefined;
   const msg = t ? t(key, vars) : translate(DEFAULT_LANG, key, vars);
   const lvl = level || inferLevel(translate(DEFAULT_LANG, key, vars));
+  if (res.req?.get('X-Menagerai-Enhance') === '1') {
+    res.status(lvl === 'error' ? 400 : 200).json({ ok: lvl !== 'error', message: msg, level: lvl, redirect: base, ...(accessPreview && lvl !== 'error' ? { accessPreview } : {}) });
+    return;
+  }
   const sep = base.includes('?') ? '&' : '?';
   res.redirect(`${base}${sep}msg=${encodeURIComponent(msg)}&lvl=${lvl}`);
 }

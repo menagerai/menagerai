@@ -78,6 +78,10 @@ function matchField(doc: Doc, key: string, cond: unknown): boolean {
   const flat: unknown[] = [];
   for (const v of values) (Array.isArray(v) ? flat.push(...v) : flat.push(v));
 
+  if (cond && typeof cond === 'object' && '$regex' in cond) {
+    const pattern = new RegExp(String((cond as Doc).$regex), String((cond as Doc).$options || ''));
+    return flat.some((v) => typeof v === 'string' && pattern.test(v));
+  }
   if (isOperatorObject(cond)) {
     return Object.entries(cond as Record<string, unknown>).every(([op, operand]) => {
       switch (op) {
@@ -107,7 +111,11 @@ function matchField(doc: Doc, key: string, cond: unknown): boolean {
 }
 
 export function matches(doc: Doc, filter: Filter): boolean {
-  return Object.entries(filter).every(([key, cond]) => matchField(doc, key, cond));
+  return Object.entries(filter).every(([key, cond]) => {
+    if (key === '$or') return Array.isArray(cond) && cond.some((f) => matches(doc, f));
+    if (key === '$and') return Array.isArray(cond) && cond.every((f) => matches(doc, f));
+    return matchField(doc, key, cond);
+  });
 }
 
 // --- update application -----------------------------------------------------

@@ -66,9 +66,14 @@
   // failure the block's loading line (partials/llm-status) becomes the warning.
   (function () {
     document.querySelectorAll('[data-llm-src]').forEach(function (block) {
-      fetch(block.getAttribute('data-llm-src'), { credentials: 'same-origin', headers: { Accept: 'text/html' } })
+      var controller = new AbortController();
+      var timeout = setTimeout(function () { controller.abort(); }, 75000);
+      var onLeave = function () { controller.abort(); };
+      window.addEventListener('pagehide', onLeave, { once: true });
+      fetch(block.getAttribute('data-llm-src'), { credentials: 'same-origin', signal: controller.signal, headers: { Accept: 'text/html' } })
         .then(function (r) { return r.ok ? r.text() : Promise.reject(new Error(String(r.status))); })
         .then(function (html) {
+          if (!block.isConnected) return;
           var tpl = document.createElement('template');
           tpl.innerHTML = html.trim();
           var next = tpl.content.firstElementChild;
@@ -84,7 +89,7 @@
         .catch(function () {
           var s = block.querySelector('.llm-status');
           if (s) { s.className = 'muted'; s.removeAttribute('role'); s.removeAttribute('aria-live'); s.textContent = s.getAttribute('data-failed'); }
-        });
+        }).finally(function () { clearTimeout(timeout); window.removeEventListener('pagehide', onLeave); });
     });
   })();
 </script>
@@ -209,5 +214,8 @@
     timer = setTimeout(dismiss, 5000);
   })();
 </script>
+<% if (typeof isAdmin !== 'undefined' && isAdmin) { %>
+<script src="/admin-mutations.js" defer></script>
+<% } %>
 </body>
 </html>

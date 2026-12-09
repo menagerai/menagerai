@@ -1,4 +1,5 @@
 import cookieParser from 'cookie-parser';
+import { createHmac } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,7 +18,7 @@ vi.mock('../src/db', () => ({
     apps: { find: () => ({ sort: () => ({ toArray: async () => [] }) }) },
   },
 }));
-vi.mock('../src/config', () => ({ config: { session: { cookieName: 'menagerai_session', secure: true } } }));
+vi.mock('../src/config', () => ({ config: { session: { cookieName: 'menagerai_session', secure: true }, rateLimit: { windowMs: 60000, accessMax: 600, launcherMax: 120, demoLoginMax: 120 } } }));
 vi.mock('../src/audit', () => ({ audit: h.audit }));
 vi.mock('../src/decide', () => ({ decide: vi.fn(async () => ({ allowed: false })) }));
 vi.mock('../src/sessions', () => ({ clearSessionCookie: h.clearSessionCookie, destroySession: h.destroySession, revokeSession: h.revokeSession }));
@@ -51,15 +52,21 @@ beforeEach(() => {
 });
 
 describe('POST /profile/sessions/:id/revoke', () => {
+  it.each([undefined, 'wrong', 'a'.repeat(64)])('rejects absent or invalid cookie-session CSRF proof %s before mutation', async (token) => {
+    const call = request(appAs(me, 'current')).post('/profile/sessions/other/revoke');
+    if (token) call.set('X-CSRF-Token', token);
+    expect((await call).status).toBe(403);
+    expect(h.revokeSession).not.toHaveBeenCalled(); expect(h.destroySession).not.toHaveBeenCalled(); expect(h.audit).not.toHaveBeenCalled();
+  });
   it('scopes the revoke to the requesting user (IDOR defense)', async () => {
     h.revokeSession.mockResolvedValue(false);
-    await request(appAs(me, 'current')).post('/profile/sessions/someoneelse/revoke');
+    await request(appAs(me, 'current')).post('/profile/sessions/someoneelse/revoke').set('X-CSRF-Token', createHmac('sha256', 'current').update('menagerai:admin-csrf:v1').digest('hex'));
     expect(h.revokeSession).toHaveBeenCalledWith('someoneelse', 'me');
   });
 
   it('flashes a benign message and does not audit when nothing was revoked', async () => {
     h.revokeSession.mockResolvedValue(false);
-    const res = await request(appAs(me, 'current')).post('/profile/sessions/ghost/revoke');
+    const res = await request(appAs(me, 'current')).post('/profile/sessions/ghost/revoke').set('X-CSRF-Token', createHmac('sha256', 'current').update('menagerai:admin-csrf:v1').digest('hex'));
     expect(res.status).toBe(302);
     expect(res.headers.location).toContain('/profile');
     expect(res.headers.location).toContain('lvl=error');
@@ -68,7 +75,7 @@ describe('POST /profile/sessions/:id/revoke', () => {
 
   it('revokes another (non-current) session by tombstoning it: audits and redirects to /profile', async () => {
     h.revokeSession.mockResolvedValue(true);
-    const res = await request(appAs(me, 'current')).post('/profile/sessions/other/revoke');
+    const res = await request(appAs(me, 'current')).post('/profile/sessions/other/revoke').set('X-CSRF-Token', createHmac('sha256', 'current').update('menagerai:admin-csrf:v1').digest('hex'));
     expect(res.status).toBe(302);
     expect(res.headers.location).toContain('/profile');
     expect(res.headers.location).toContain('lvl=success');
@@ -78,7 +85,7 @@ describe('POST /profile/sessions/:id/revoke', () => {
 
   it('revoking the current session deletes it, clears the cookie and bounces home', async () => {
     h.destroySession.mockResolvedValue(undefined);
-    const res = await request(appAs(me, 'current')).post('/profile/sessions/current/revoke');
+    const res = await request(appAs(me, 'current')).post('/profile/sessions/current/revoke').type('form').send({ _csrf: createHmac('sha256', 'current').update('menagerai:admin-csrf:v1').digest('hex') });
     expect(res.status).toBe(302);
     expect(res.headers.location).toBe('/');
     expect(h.destroySession).toHaveBeenCalledWith('current');

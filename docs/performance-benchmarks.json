@@ -1,0 +1,155 @@
+{
+  "scope": "Synthetic loopback server responses, not browser or production load timings. Both HTTP comparison images used Node 20.20.2; the production Docker/CI runtime now targets Node 22.",
+  "baseline_commit": "b7406317ba2e470fb083d89f21cfc3a0f0da3d0f",
+  "optimized_http_commit": "fe5a160",
+  "baseline": {
+    "label": "baseline-b740631",
+    "synthetic": true,
+    "runtime": "v20.20.2",
+    "users": 103,
+    "apps": 30,
+    "usage_rows": 5000,
+    "results": {
+      "gateway": {
+        "samples": 20,
+        "median_ms": 7.03,
+        "p95_ms": 12.41,
+        "operations_per_request": {
+          "sessions.findOne": 1
+        }
+      },
+      "user_detail": {
+        "samples": 6,
+        "median_ms": 104.01,
+        "p95_ms": 135.68,
+        "operations_per_request": {
+          "sessions.findOne": 1,
+          "users.findOne": 1,
+          "roles.find": 31,
+          "apps.find": 1,
+          "usageDaily.aggregate": 2
+        }
+      },
+      "app_detail": {
+        "samples": 6,
+        "median_ms": 178.51,
+        "p95_ms": 253.48,
+        "operations_per_request": {
+          "sessions.findOne": 1,
+          "apps.findOne": 1,
+          "users.find": 2,
+          "roles.find": 103,
+          "usageDaily.aggregate": 2,
+          "appGroups.find": 1
+        }
+      },
+      "dashboard": {
+        "samples": 6,
+        "median_ms": 638.18,
+        "p95_ms": 873.58,
+        "operations_per_request": {
+          "sessions.findOne": 1,
+          "usageDaily.aggregate": 14,
+          "apps.find": 1,
+          "users.find": 1,
+          "users.findOne": 0.16666666666666666
+        }
+      }
+    }
+  },
+  "optimized": {
+    "label": "optimized-fe5a160-auth",
+    "synthetic": true,
+    "runtime": "v20.20.2",
+    "users": 103,
+    "apps": 30,
+    "usage_rows": 5000,
+    "results": {
+      "gateway": {
+        "samples": 20,
+        "median_ms": 10.71,
+        "p95_ms": 18.71,
+        "operations_per_request": {
+          "apps.findOne": 1,
+          "sessions.findOne": 1,
+          "users.findOne": 1,
+          "roles.find": 1
+        }
+      },
+      "user_detail": {
+        "samples": 6,
+        "median_ms": 23.14,
+        "p95_ms": 44.44,
+        "operations_per_request": {
+          "sessions.findOne": 1,
+          "users.findOne": 2,
+          "roles.find": 1,
+          "apps.find": 1,
+          "usageDaily.aggregate": 1
+        }
+      },
+      "app_detail": {
+        "samples": 6,
+        "median_ms": 20.9,
+        "p95_ms": 26.92,
+        "operations_per_request": {
+          "sessions.findOne": 1,
+          "users.findOne": 1,
+          "apps.findOne": 1,
+          "users.find": 2,
+          "roles.find": 1,
+          "usageDaily.aggregate": 1,
+          "appGroups.find": 1
+        }
+      },
+      "dashboard": {
+        "samples": 6,
+        "median_ms": 31.43,
+        "p95_ms": 66.14,
+        "operations_per_request": {
+          "sessions.findOne": 1,
+          "users.findOne": 1
+        }
+      }
+    }
+  },
+  "index_probe": {
+    "synthetic": true,
+    "runtime": "v20.20.2",
+    "history_rows": 5000,
+    "matching_rows": 50,
+    "fresh_upserts_per_run": 200,
+    "summary": {
+      "baseline": {
+        "runs": 5,
+        "median_upsert_200_ms": 170.59,
+        "median_index_build_ms": 0,
+        "median_extra_index_bytes": 0,
+        "query_plan": {
+          "upsert_200_ms": 198.378087,
+          "index_build_ms": 0,
+          "extra_index_bytes": 0,
+          "docs_examined": 5000,
+          "keys_examined": 0,
+          "indexes": []
+        }
+      },
+      "day_index": {
+        "runs": 5,
+        "median_upsert_200_ms": 171.84,
+        "median_index_build_ms": 22.53,
+        "median_extra_index_bytes": 40960,
+        "query_plan": {
+          "upsert_200_ms": 189.83526599999993,
+          "index_build_ms": 32.91130599999997,
+          "extra_index_bytes": 40960,
+          "docs_examined": 50,
+          "keys_examined": 50,
+          "indexes": [
+            "day_1"
+          ]
+        }
+      }
+    }
+  }
+}
