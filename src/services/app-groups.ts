@@ -46,7 +46,10 @@ export async function editGroup(key: string, input: { name?: string }, actorId: 
 async function writeOrder(groups: AppGroup[], keys: string[], actorId: string): Promise<void> {
   const before = groups.map((g) => g.key);
   const now = new Date();
-  const changed = keys.map((key, index) => ({ key, index, position: groups[index].position })).filter(({ key, index }) => before[index] !== key);
+  const validSlots = groups.every((g, index) => Number.isFinite(g.position) && (!index || g.position > groups[index - 1].position));
+  const oldPositions = new Map(groups.map((g) => [g.key, g.position]));
+  const changed = keys.map((key, index) => ({ key, position: validSlots ? groups[index].position : index }))
+    .filter(({ key, position }) => oldPositions.get(key) !== position);
   if (!changed.length) return;
   await mapBounded(changed, 4, ({ key, position }) => col.appGroups.updateOne({ key }, { $set: { position, updated_at: now } }));
   await audit({ actor_user_id: actorId, action: 'app_group.reorder', target_type: 'app_group', target_id: '*', before: { keys: before }, after: { keys } });

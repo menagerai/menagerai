@@ -26,6 +26,19 @@ describe('service workload budgets', () => {
     await moveGroup('c', 'up', 'test');
     expect((await h.col.appGroups.find().sort({ position: 1, name: 1 }).toArray()).map((g: any) => g.key)).toEqual(['a', 'c', 'b']);
   });
+  it('repairs tied positions when moving a group', async () => {
+    for (const [key, name, position] of [['a', 'Alpha', 0], ['b', 'Beta', 0], ['c', 'Gamma', 4]]) await h.col.appGroups.insertOne({ key, name, position });
+    await moveGroup('b', 'up', 'test');
+    const rows = await h.col.appGroups.find().sort({ position: 1, name: 1 }).toArray();
+    expect(rows.map((g: any) => g.key)).toEqual(['b', 'a', 'c']);
+    expect(rows.map((g: any) => g.position)).toEqual([0, 1, 2]);
+  });
+  it('normalizes tied slots even when the requested key order is unchanged', async () => {
+    await h.col.appGroups.insertOne({ key: 'a', name: 'Alpha', position: 0 });
+    await h.col.appGroups.insertOne({ key: 'b', name: 'Beta', position: 0 });
+    await reorderGroups(['a', 'b'], 'test');
+    expect((await h.col.appGroups.find().sort({ position: 1 }).toArray()).map((g: any) => g.position)).toEqual([0, 1]);
+  });
   it('does not rewrite an unchanged group order', async () => {
     await h.col.appGroups.insertOne({ key: 'one', name: 'One', position: 0 });
     const update = vi.spyOn(h.col.appGroups, 'updateOne');
