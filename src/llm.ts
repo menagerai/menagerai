@@ -1,6 +1,7 @@
 import { config } from './config';
 import { usageDay } from './usage';
 import { ttlCache } from './ttl-cache';
+import { readSlidingSpendPages, SpendPaginationError } from './llm-pagination';
 
 // All LiteLLM interaction lives here — no vendor logic leaks into routes/views.
 // The overlay reads row-level spend logs (GET /spend/logs/v2) and buckets each
@@ -91,7 +92,12 @@ async function proxyGet(path: string, deadline: number, parent?: AbortSignal): P
       headers: { Authorization: `Bearer ${config.llmProxyMgmtApiKey}` },
       signal: ctrl.signal,
     });
-    if (!res.ok) throw new LlmProxyError(`LiteLLM ${path} -> ${res.status}`);
+    if (!res.ok) {
+      // Release unfinished error bodies before detaching parent cancellation.
+      ctrl.abort();
+      await res.body?.cancel().catch(() => {});
+      throw new LlmProxyError(`LiteLLM ${path} -> ${res.status}`);
+    }
     return (await res.json()) as Record<string, unknown>;
   } catch (err) {
     if (err instanceof LlmProxyError) throw err;
@@ -113,9 +119,9 @@ function shiftUtcDay(day: string, deltaDays: number): string {
 
 // One paginated pull of the raw spend logs for [sinceDay, today], cached (as a
 // promise) by window. Bounded by llmMaxPages so a busy proxy can't blow it up.
-const MAX_SPEND_ROWS = 10_000;
-function pageCount(value: unknown): number {
+function pageCount(value: unknown, empty = false): number {
   const n = value;
+  if (empty && n === 0) return 0;
   if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1) throw new LlmProxyError('Incomplete history: invalid pagination');
   return n;
 }
@@ -134,44 +140,31 @@ function loadRows(sinceDay: string): Promise<Snapshot> {
   return sharedPull(rowCache, key, async () => {
     const deadline = Date.now() + config.llmTimeoutMs;
     const startDate = shiftUtcDay(sinceDay, -1);
-    const endDate = shiftUtcDay(usageDay(Date.now()), 1);
+    // Freeze the upper bound at pull start, in the provider's whole-second UTC
+    // format. Ascending traversal keeps new requests from shifting old offsets.
+    // Late backfills/deletions still require provider snapshot/cursor support.
+    const endDate = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString().slice(0, 19).replace('T', ' ');
     const ctrl = new AbortController();
-    const getPage = (page: number) => proxyGet(
-      `/spend/logs/v2?start_date=${startDate}&end_date=${endDate}&page=${page}&page_size=1000`, deadline, ctrl.signal,
-    );
-    const first = await getPage(1);
-    const pages: SpendRow[][] = [];
-    let rowCount = 0;
-    const accept = (j: Record<string, unknown>, page: number) => {
-      if (j.total_is_capped === true) throw new LlmProxyError('Incomplete spend history: provider total is capped');
-      if (!Array.isArray(j.data)) throw new LlmProxyError('Incomplete spend history: missing rows');
-      rowCount += j.data.length;
-      if (rowCount > MAX_SPEND_ROWS) throw new LlmProxyError('Incomplete spend history: row budget exceeded');
-      pages[page - 1] = j.data as SpendRow[];
+    const getPage = (page: number, windowStart: string) => {
+      // The generic reader returns UTC ISO anchors; LiteLLM accepts date-only or
+      // space-separated UTC seconds, not ISO T/Z timestamp query parameters.
+      const start = windowStart.includes('T') ? windowStart.slice(0, 19).replace('T', ' ') : windowStart;
+      return proxyGet(
+        `/spend/logs/v2?start_date=${encodeURIComponent(start)}&end_date=${encodeURIComponent(endDate)}&page=${page}&page_size=1000&sort_by=startTime&sort_order=asc`, deadline, ctrl.signal,
+      );
     };
-    accept(first, 1);
-    const reportedPages = pageCount(first.total_pages);
-    const totalPages = Math.min(reportedPages, config.llmMaxPages);
-    let nextPage = 2;
-    let failure: unknown;
-    const worker = async () => {
-      try {
-        while (!failure && nextPage <= totalPages) {
-          const page = nextPage++;
-          const j = await getPage(page);
-          accept(j, page);
-        }
-      } catch (err) {
-        failure ??= err;
-        ctrl.abort();
-      }
-    };
-    // Await every started worker, even after an error, so the shared pull stays
-    // in flight until all old requests drain. No partial rows enter the cache.
-    await Promise.all(Array.from({ length: Math.min(3, Math.max(0, totalPages - 1)) }, worker));
-    if (failure) throw failure;
-    if (reportedPages > config.llmMaxPages) throw new LlmProxyError('Incomplete spend history: page cap reached');
-    return normalize(pages.flat(), sinceDay, today);
+    const snapshot: Snapshot = { tokens: new Map(), endUsers: new Map(), users: new Map() };
+    try {
+      await readSlidingSpendPages(getPage, (rows) => foldRows(snapshot, rows as unknown as SpendRow[], sinceDay, today), {
+        startDate, maxPages: config.llmMaxPages, abort: () => ctrl.abort(),
+      });
+    } catch (err) {
+      if (err instanceof SpendPaginationError) throw new LlmProxyError(`Incomplete spend history: ${err.message}`);
+      throw err;
+    }
+    // Only the complete folded snapshot is published; raw pages are released as
+    // they are consumed, rather than retaining the entire request history.
+    return snapshot;
   });
 }
 
@@ -192,7 +185,7 @@ function loadAliasMap(): Promise<Map<string, string>> {
       for (const k of j.keys as { token?: string; key_alias?: string }[]) {
         if (k.token && k.key_alias) map.set(k.token, k.key_alias);
       }
-      totalPages = pageCount(j.total_pages);
+      totalPages = pageCount(j.total_pages, j.keys.length === 0);
       page++;
     } while (page <= totalPages && page <= config.llmMaxPages);
     if (totalPages > config.llmMaxPages) throw new LlmProxyError('Incomplete alias history: page cap reached');
@@ -209,8 +202,7 @@ function add(index: Index, key: string | null, day: string, spend: number, token
   if (r) { r.spend += spend; r.totalTokens += tokens; }
   else days.set(day, { day, spend, totalTokens: tokens });
 }
-function normalize(rows: SpendRow[], since: string, today: string): Snapshot {
-  const snapshot: Snapshot = { tokens: new Map(), endUsers: new Map(), users: new Map() };
+function foldRows(snapshot: Snapshot, rows: SpendRow[], since: string, today: string): void {
   for (const r of rows) {
     const ms = Date.parse(r.startTime);
     if (!Number.isFinite(ms)) continue;
@@ -222,7 +214,6 @@ function normalize(rows: SpendRow[], since: string, today: string): Snapshot {
     add(snapshot.endUsers, r.end_user, day, spend, tokens);
     add(snapshot.users, r.user, day, spend, tokens);
   }
-  return snapshot;
 }
 async function appIndex(since: string): Promise<Index> {
   const [rows, aliases] = await Promise.allSettled([loadRows(since), loadAliasMap()]);
