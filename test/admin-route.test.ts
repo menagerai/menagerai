@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import path from 'path';
@@ -6,6 +7,7 @@ import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
+  createImportJob: vi.fn(), getImportJob: vi.fn(), resumeImportJob: vi.fn(),
   findOne: vi.fn(),
   updateOne: vi.fn(),
   userDeleteOne: vi.fn(),
@@ -51,6 +53,7 @@ vi.mock('../src/db', () => ({
   },
 }));
 vi.mock('../src/usage', () => ({
+  dashboardActivitySnapshot: vi.fn(async () => ({ appCounts: new Map(), userCounts: new Map() })),
   topAppsForUser: vi.fn(async () => []),
   topUsersForApp: vi.fn(async () => []),
   topAppsByActivity: vi.fn(async () => []),
@@ -63,7 +66,7 @@ vi.mock('../src/usage', () => ({
   usageDay: () => '2026-06-25',
 }));
 vi.mock('../src/sessions', () => ({ destroyUserSessions: h.destroyUserSessions, getSessionId: () => undefined, touchSession: async () => null, sessionIsRevoked: async () => false }));
-vi.mock('../src/decide', () => ({ decide: vi.fn(async () => ({ allowed: false })), evictUser: h.evictUser, evictAll: h.evictAll }));
+vi.mock('../src/decide', async (orig) => ({ ...(await orig<Record<string, unknown>>()), decide: vi.fn(async () => ({ allowed: false })), evictUser: h.evictUser, evictAll: h.evictAll }));
 // Provisioning now flows through the IdP seam: getIdentityProvider().provisioning
 // is present exactly when management is configured (toggled via h.managementConfigured).
 vi.mock('../src/idp', () => ({
@@ -77,9 +80,10 @@ vi.mock('../src/idp', () => ({
   }),
 }));
 vi.mock('../src/idp/config', () => ({ managementConfigured: h.managementConfigured }));
-vi.mock('../src/config', () => ({ config: { superadminEmail: 'admin@example.com', usageHeatmapDays: 365, dashboardTopLimit: 6, usageTopLimit: 10, defaultBaseUrls: [] } }));
+vi.mock('../src/config', () => ({ config: { superadminEmail: 'admin@example.com', llmTimeoutMs: 60000, usageHeatmapDays: 365, dashboardTopLimit: 6, usageTopLimit: 10, defaultBaseUrls: [] } }));
 // Keep the REAL matchEmail (the import route uses it); override only emailAllowed.
 vi.mock('../src/rules', async (orig) => ({ ...(await orig<Record<string, unknown>>()), emailAllowed: vi.fn(async () => true) }));
+vi.mock('../src/services/import-jobs', () => ({ createImportJob: h.createImportJob, getImportJob: h.getImportJob, resumeImportJob: h.resumeImportJob }));
 vi.mock('../src/audit', () => ({ audit: vi.fn() }));
 // LLM seam: off by default (matches the bare config mock); dashboard tests flip
 // llmConfigured and check which fetchers each route calls.
@@ -93,9 +97,9 @@ const llm = vi.hoisted(() => ({
 }));
 vi.mock('../src/llm', async (orig) => ({ ...(await orig<Record<string, unknown>>()), ...llm }));
 
-import { adminRouter } from '../src/routes/admin';
+import { adminRouter, sendLlmFragment } from '../src/routes/admin';
 import { i18n } from '../src/i18n'; // real (not mocked) — needed so views render with t()
-import { topAppsByActivity, topUsersByActivity } from '../src/usage'; // mocked above
+import { topAppsByActivity, topUsersByActivity, dailyCountsForApp, dailyCountsForUser, dashboardActivitySnapshot } from '../src/usage'; // mocked above
 
 function appAs(user: unknown) {
   const app = express();
@@ -150,8 +154,8 @@ beforeEach(() => {
   h.userInsertOne.mockResolvedValue({ insertedId: new ObjectId() });
   h.ruleInsertOne.mockResolvedValue({});
   h.ruleFind.mockReturnValue({ toArray: async () => [] }); // no active rules by default
-  h.userFind.mockReturnValue({ toArray: async () => [] });
-  h.roleFind.mockReturnValue({ sort: () => ({ toArray: async () => [] }) });
+  h.userFind.mockReturnValue({ toArray: async () => [], project: () => ({ toArray: async () => [] }) });
+  h.roleFind.mockReturnValue({ toArray: async () => [], sort: () => ({ toArray: async () => [] }) });
   h.appFind.mockReturnValue({ sort: () => ({ toArray: async () => [] }) });
 });
 
@@ -174,6 +178,18 @@ describe('GET /admin/dashboard — render', () => {
   beforeEach(() => {
     Object.values(llm).forEach((fn) => fn.mockClear());
     llm.llmConfigured.mockReturnValue(false);
+  });
+
+  it('uses one activity snapshot for ranking and every card instead of N daily queries', async () => {
+    vi.mocked(dailyCountsForApp).mockClear();
+    vi.mocked(dailyCountsForUser).mockClear();
+    vi.mocked(dashboardActivitySnapshot).mockClear();
+    vi.mocked(topAppsByActivity).mockResolvedValueOnce([{ app_key: 'demo', name: 'Demo', active: 12 }]);
+    const res = await request(renderApp(admin)).get('/admin/dashboard');
+    expect(res.status).toBe(200);
+    expect(dashboardActivitySnapshot).toHaveBeenCalledTimes(1);
+    expect(dailyCountsForApp).not.toHaveBeenCalled();
+    expect(dailyCountsForUser).not.toHaveBeenCalled();
   });
 
   it('renders activity-only with no loader when LLM is off', async () => {
@@ -570,6 +586,32 @@ describe('POST /admin/users/import — batch user import', () => {
     h.findOne.mockResolvedValue(null); // no existing user, by default, for import rows
   });
 
+  it('starts an enhanced CSV import as a job and echoes its exact ID', async () => {
+    const job = { id: String(targetId), status: 'queued', processed: 0, total: 1 };
+    h.createImportJob.mockResolvedValue(job);
+    const res = await request(renderApp(admin)).post('/admin/users/import')
+      .set('X-Menagerai-Enhance', '1').set('Idempotency-Key', 'import-123')
+      .field('auto_rule', 'on').field('role', 'ext_viewer')
+      .attach('file', csvBuf([HEADER, ['one@outside.com', 'One']]), 'roster.csv');
+    expect(res.status).toBe(202);
+    expect(res.body).toEqual(job);
+    expect(h.createImportJob).toHaveBeenCalledWith([{ email: 'one@outside.com', name: 'One' }],
+      { role: 'ext_viewer', autoRule: true, source: 'roster.csv' }, 'admin1', 'import-123');
+    expect(h.userInsertOne).not.toHaveBeenCalled();
+  });
+  it('polls and resumes the exact import job behind the admin boundary', async () => {
+    const id = String(targetId); const job = { id, status: 'paused' };
+    h.getImportJob.mockResolvedValue(job); h.resumeImportJob.mockResolvedValue({ ...job, status: 'queued' });
+    expect((await request(appAs(admin)).get(`/admin/import-jobs/${id}`)).body).toEqual(job);
+    expect(h.getImportJob).toHaveBeenCalledWith(id);
+    const resumed = await request(appAs(admin)).post(`/admin/import-jobs/${id}/resume`);
+    expect(resumed.status).toBe(202);
+    expect(resumed.body.status).toBe('queued');
+    expect(h.resumeImportJob).toHaveBeenCalledWith(id, 'admin1');
+    const forbidden = await request(appAs({ roles: ['staff'] })).get(`/admin/import-jobs/${id}`);
+    expect(forbidden.status).toBe(403);
+  });
+
   it('(a) out-of-pattern email + auto_rule on → creates an exact rule then the user with the ext_ role', async () => {
     h.roleFindOne.mockResolvedValue({ key: 'ext_viewer', name: 'External Viewer' });
     const buf = csvBuf([HEADER, ['ext1@outside.com', 'Ext One']]);
@@ -599,7 +641,7 @@ describe('POST /admin/users/import — batch user import', () => {
   });
 
   it('(c) existing email is skipped', async () => {
-    h.findOne.mockResolvedValue({ _id: new ObjectId(), email: 'dupe@outside.com' });
+    h.userFind.mockReturnValue({ project: () => ({ toArray: async () => [{ email: 'dupe@outside.com' }] }) });
     const buf = csvBuf([HEADER, ['dupe@outside.com', 'Dupe']]);
     const res = await request(renderApp(admin))
       .post('/admin/users/import')
@@ -627,5 +669,98 @@ describe('POST /admin/users/import — batch user import', () => {
     const res = await request(renderApp(admin)).post('/admin/users/import').field('auto_rule', 'on');
     expect(res.status).toBe(302);
     expect(h.userInsertOne).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('batched access previews', () => {
+  it('uses fetched roles and apps without per-app decision IO', async () => {
+    const { decide } = await import('../src/decide');
+    vi.mocked(decide).mockClear();
+    h.findOne.mockResolvedValue({ _id: targetId, email: 't@example.com', status: 'active', roles: ['staff'] });
+    h.roleFind.mockReturnValue({ sort: () => ({ toArray: async () => [
+      { key: 'staff', grants: [{ app: 'yes' }] }, { key: 'other', grants: [{ app: 'no' }] },
+    ] }) });
+    h.appFind.mockReturnValue({ sort: () => ({ toArray: async () => [
+      { key: 'yes', status: 'active', name: 'Yes' }, { key: 'no', status: 'active', name: 'No' },
+    ] }) });
+    const app = appAs(admin);
+    app.response.render = function (_view: string, model: unknown) { return this.json(model); } as never;
+    const res = await request(app).get(`/admin/users/${targetId}`);
+    expect(res.status).toBe(200);
+    expect(res.body.access).toEqual([{ app: 'yes', allowed: true }, { app: 'no', allowed: false }]);
+    expect(decide).not.toHaveBeenCalled();
+    expect(h.roleFind).toHaveBeenCalledTimes(1);
+  });
+  it('loads roles once for all app users and retains deny/status precedence', async () => {
+    const { decide } = await import('../src/decide');
+    vi.mocked(decide).mockClear();
+    h.appFindOne.mockResolvedValue({ key: 'demo', status: 'active' });
+    h.userFind.mockReturnValue({ toArray: async () => [
+      { email: 'yes', status: 'active', roles: ['staff'] },
+      { email: 'no', status: 'active', roles: ['other'] },
+      { email: 'deny', status: 'active', roles: ['staff'], app_overrides: [{ app: 'demo', effect: 'deny' }] },
+      { email: 'disabled', status: 'disabled', roles: ['staff'] },
+    ] });
+    h.roleFind.mockReturnValue({ toArray: async () => [{ key: 'staff', grants: [{ app: 'demo' }] }] });
+    const app = appAs(admin);
+    app.response.render = function (_view: string, model: unknown) { return this.json(model); } as never;
+    const res = await request(app).get('/admin/apps/demo');
+    expect(res.status).toBe(200);
+    expect(res.body.access).toEqual([{ email: 'yes' }]);
+    expect(decide).not.toHaveBeenCalled();
+    expect(h.roleFind).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe('fragment lifecycle budget', () => {
+  function response() {
+    const res = Object.assign(new EventEmitter(), {
+      destroyed: false, writableEnded: false,
+      status: vi.fn(), send: vi.fn(), render: vi.fn(),
+    });
+    res.status.mockReturnValue(res); res.send.mockReturnValue(res);
+    return res;
+  }
+  it('bounds the whole build and suppresses late model rendering', async () => {
+    vi.useFakeTimers();
+    try {
+      const res = response(); let finish!: (value: object) => void;
+      const building = new Promise<object>((resolve) => { finish = resolve; });
+      const sent = sendLlmFragment(res as never, 'partial', () => building);
+      await vi.advanceTimersByTimeAsync(60000);
+      await sent;
+      expect(res.status).toHaveBeenCalledWith(504);
+      finish({ late: true }); await Promise.resolve();
+      expect(res.render).not.toHaveBeenCalled();
+      expect(res.send).toHaveBeenCalledTimes(1);
+      expect(res.listenerCount('close')).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+  it('stops a disconnected viewer without cancelling the shared build', async () => {
+    const res = response(); let finish!: (value: object) => void;
+    const building = new Promise<object>((resolve) => { finish = resolve; });
+    const sent = sendLlmFragment(res as never, 'partial', () => building);
+    res.destroyed = true; res.emit('close');
+    await sent;
+    finish({ complete: true }); await building;
+    expect(res.render).not.toHaveBeenCalled();
+    expect(res.send).not.toHaveBeenCalled();
+    expect(res.listenerCount('close')).toBe(0);
+  });
+  it('includes asynchronous template rendering in the total fragment deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const res = response(); let render!: (error: null, html: string) => void;
+      res.render.mockImplementation((_view, _model, callback) => { render = callback; });
+      const sent = sendLlmFragment(res as never, 'partial', async () => ({ ok: true }));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(60000);
+      await sent;
+      expect(res.status).toHaveBeenCalledWith(504);
+      render(null, 'late html'); await Promise.resolve();
+      expect(res.send).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
   });
 });

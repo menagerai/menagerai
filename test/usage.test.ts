@@ -27,6 +27,56 @@ beforeEach(() => {
   h.updateOne.mockResolvedValue({});
 });
 
+describe('bounded analytics work', () => {
+  it('reuses timezone formatters instead of constructing one per timestamp', () => {
+    const Original = Intl.DateTimeFormat;
+    const formatter = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (locale, options) {
+      return new Original(locale, options);
+    } as typeof Intl.DateTimeFormat);
+    try {
+      for (let i = 0; i < 100; i++) usageDay(Date.UTC(2026, 0, 1) + i, 'Pacific/Honolulu');
+      expect(formatter.mock.calls.length).toBeLessThanOrEqual(1);
+    } finally { formatter.mockRestore(); }
+  });
+  it('reuses exact window day labels across heatmaps without sharing mutable cells', () => {
+    const now = Date.UTC(2026, 2, 8, 10, 31, 23);
+    const first = buildHeatmap(new Map(), now, 19, { timeZone: 'America/New_York' });
+    const format = vi.spyOn(Intl.DateTimeFormat.prototype as unknown as { readonly format: string }, 'format', 'get');
+    try {
+      const second = buildHeatmap(new Map([['2026-03-08', 9]]), now, 19, { timeZone: 'America/New_York' });
+      expect(format).not.toHaveBeenCalled();
+      expect(second.weeks.flat().filter((c) => c.day).map((c) => c.day)).toEqual(first.weeks.flat().filter((c) => c.day).map((c) => c.day));
+      expect(first.max).toBe(0);
+      expect(second.max).toBe(9);
+    } finally { format.mockRestore(); }
+  });
+  it('shares detail activity reads between the initial page and lazy overlay', async () => {
+    const user = new ObjectId();
+    h.aggregate.mockReturnValue(cursor([{ _id: '2026-06-23', count: 3 }]));
+    const first = await dailyCountsForUser(user, '2026-06-01');
+    const second = await dailyCountsForUser(user, '2026-06-01');
+    expect([...second]).toEqual([...first]);
+    expect(h.aggregate).toHaveBeenCalledTimes(1);
+    first.set('2026-06-23', 999);
+    expect(second.get('2026-06-23')).toBe(3);
+  });
+  it('sorts only the retained top N, keeping deterministic ties', async () => {
+    h.aggregate.mockReturnValue(cursor(Array.from({ length: 1000 }, (_, i) => ({ _id: `app${String(i).padStart(4, '0')}`, active: i % 10 }))));
+    h.appsFind.mockReturnValue({ project: () => cursor([]) });
+    const sizes: number[] = [];
+    const original = Array.prototype.sort;
+    const sort = vi.spyOn(Array.prototype, 'sort').mockImplementation(function (this: unknown[], compare) {
+      sizes.push(this.length);
+      return original.call(this, compare);
+    });
+    try {
+      const rows = await topAppsByActivity('2026-01-01', 3);
+      expect(rows.map((r) => r.app_key)).toEqual(['app0009', 'app0019', 'app0029']);
+      expect(Math.max(...sizes)).toBeLessThanOrEqual(3);
+    } finally { sort.mockRestore(); }
+  });
+});
+
 describe('usageDay — business-day bucketing', () => {
   it('rolls the Asia/Shanghai (UTC+8) day over at 16:00 UTC', () => {
     expect(usageDay(Date.UTC(2026, 5, 22, 15, 59, 59), 'Asia/Shanghai')).toBe('2026-06-22');

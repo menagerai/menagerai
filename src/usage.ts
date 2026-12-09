@@ -1,19 +1,22 @@
 import { ObjectId } from 'mongodb';
 import { col } from './db';
 import { config } from './config';
+import { ttlCache } from './ttl-cache';
 
 // ---- Day bucketing (pure) ----
 
 // The business day ('YYYY-MM-DD') for an instant, in the given IANA timezone.
 // en-CA formats as YYYY-MM-DD; the timeZone option applies the zone offset (any
 // IANA zone, DST included). Pure and deterministic — unit-testable.
+const dayFormatters = new Map<string, Intl.DateTimeFormat>();
 export function usageDay(ms: number, timeZone: string = config.timezone): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date(ms));
+  let formatter = dayFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+    if (dayFormatters.size >= 16) dayFormatters.delete(dayFormatters.keys().next().value!);
+    dayFormatters.set(timeZone, formatter);
+  }
+  return formatter.format(new Date(ms));
 }
 
 function toOid(id: ObjectId | string): ObjectId {
@@ -167,16 +170,94 @@ function rankByActivity(entities: Ranked[], limit: number, boost?: RankBoost): R
       if (t.tokens > tokenPeak) tokenPeak = t.tokens;
     }
   }
-  return entities
-    .map((e) => {
-      let score = logNorm(e.active, activityPeak);
-      const t = boost?.totals.get(e.llmKey ?? e.key);
-      if (boost && t) score += compositeBoost(t.spend, t.tokens, spendPeak, tokenPeak, boost.boostMax, boost.costShare);
-      return { e, score };
-    })
-    .sort((a, b) => b.score - a.score || b.e.active - a.e.active || (a.e.key < b.e.key ? -1 : 1))
-    .slice(0, limit)
-    .map((x) => x.e);
+  // A worst-first heap retains only N scores, while the first pass above still
+  // anchors every peak over ALL candidates (not merely the winners).
+  const compare = (a: { e: Ranked; score: number }, b: { e: Ranked; score: number }) =>
+    b.score - a.score || b.e.active - a.e.active || (a.e.key < b.e.key ? -1 : a.e.key > b.e.key ? 1 : 0);
+  const heap: { e: Ranked; score: number }[] = [];
+  const cap = Math.max(0, Math.floor(limit));
+  if (!cap) return [];
+  for (const e of entities) {
+    let score = logNorm(e.active, activityPeak);
+    const t = boost?.totals.get(e.llmKey ?? e.key);
+    if (boost && t) score += compositeBoost(t.spend, t.tokens, spendPeak, tokenPeak, boost.boostMax, boost.costShare);
+    const candidate = { e, score };
+    if (heap.length < cap) {
+      heap.push(candidate);
+      let i = heap.length - 1;
+      while (i > 0) {
+        const parent = (i - 1) >> 1;
+        if (compare(heap[i], heap[parent]) <= 0) break;
+        [heap[i], heap[parent]] = [heap[parent], heap[i]]; i = parent;
+      }
+    } else if (compare(candidate, heap[0]) < 0) {
+      heap[0] = candidate;
+      let i = 0;
+      while (2 * i + 1 < heap.length) {
+        let child = 2 * i + 1;
+        if (child + 1 < heap.length && compare(heap[child + 1], heap[child]) > 0) child++;
+        if (compare(heap[child], heap[i]) <= 0) break;
+        [heap[i], heap[child]] = [heap[child], heap[i]]; i = child;
+      }
+    }
+  }
+  return heap.sort(compare).map((x) => x.e);
+}
+
+// Short-lived activity-only snapshot reused by the first render and lazy LLM
+// reranking. Counts cover ALL candidates, not just first-render winners.
+export interface DashboardActivitySnapshot {
+  appCounts: Map<string, Map<string, number>>;
+  userCounts: Map<string, Map<string, number>>;
+  appNames: Map<string, string>;
+  userNames: Map<string, { email: string; name?: string }>;
+}
+const dashboardCache = ttlCache<string, DashboardActivitySnapshot>(5000, 2);
+const dashboardInflight = new Map<string, Promise<DashboardActivitySnapshot>>();
+export function clearDashboardActivityCache(): void { dashboardCache.clear(); dashboardInflight.clear(); }
+export function dashboardActivitySnapshot(sinceDay: string): Promise<DashboardActivitySnapshot> {
+  const key = `${usageDay(Date.now())}:${sinceDay}`;
+  const hit = dashboardCache.get(key);
+  if (hit) return Promise.resolve(hit);
+  const joined = dashboardInflight.get(key);
+  if (joined) return joined;
+  const pull = (async () => {
+    const grouped = (field: string) => col.usageDaily.aggregate<{ _id: { key: string | ObjectId; day: string }; count: number }>([
+      { $match: { day: { $gte: sinceDay } } },
+      { $group: { _id: { key: field, day: '$day' }, count: { $sum: 1 } } },
+    ]).toArray();
+    const [apps, users] = await Promise.all([grouped('$app_key'), grouped('$user_id')]);
+    const counts = (rows: typeof apps) => {
+      const out = new Map<string, Map<string, number>>();
+      for (const row of rows) {
+        const id = String(row._id.key);
+        let days = out.get(id);
+        if (!days) { days = new Map(); out.set(id, days); }
+        days.set(row._id.day, row.count);
+      }
+      return out;
+    };
+    const appCounts = counts(apps); const userCounts = counts(users);
+    const [appDocs, userDocs] = await Promise.all([
+      col.apps.find({ key: { $in: [...appCounts.keys()] } }).project({ key: 1, name: 1 }).toArray(),
+      col.users.find({ _id: { $in: [...userCounts.keys()].map((id) => new ObjectId(id)) } }).project({ email: 1, name: 1 }).toArray(),
+    ]);
+    return {
+      appCounts, userCounts,
+      appNames: new Map(appDocs.map((a) => [a.key, a.name || a.key])),
+      userNames: new Map(userDocs.map((u) => [String(u._id), { email: u.email, name: u.name || undefined }])),
+    };
+  })();
+  dashboardInflight.set(key, pull);
+  void pull.then((snapshot) => {
+    if (dashboardInflight.get(key) === pull) { dashboardCache.set(key, snapshot); dashboardInflight.delete(key); }
+  }, () => { if (dashboardInflight.get(key) === pull) dashboardInflight.delete(key); });
+  return pull;
+}
+function windowCount(days: Map<string, number>, since: string): number {
+  let n = 0;
+  for (const [day, count] of days) if (day >= since) n += count;
+  return n;
 }
 
 // Apps with the most active users over [sinceDay, today]. Each usageDaily row is
@@ -188,7 +269,12 @@ export async function topAppsByActivity(
   sinceDay: string,
   limit: number,
   boost?: RankBoost,
+  snapshot?: DashboardActivitySnapshot,
 ): Promise<AppActivity[]> {
+  if (snapshot) {
+    const candidates = [...snapshot.appCounts].map(([key, days]) => ({ key, active: windowCount(days, sinceDay) })).filter((e) => e.active > 0);
+    return rankByActivity(candidates, limit, boost).map((e) => ({ app_key: e.key, name: snapshot.appNames.get(e.key) || e.key, active: e.active }));
+  }
   const rows = await col.usageDaily
     .aggregate<{ _id: string; active: number }>([
       { $match: { day: { $gte: sinceDay } } },
@@ -210,7 +296,15 @@ export async function topUsersByActivity(
   sinceDay: string,
   limit: number,
   boost?: RankBoost,
+  snapshot?: DashboardActivitySnapshot,
 ): Promise<UserActivity[]> {
+  if (snapshot) {
+    const candidates = [...snapshot.userCounts].flatMap(([key, days]) => {
+      const u = snapshot.userNames.get(key); const active = windowCount(days, sinceDay);
+      return u && active > 0 ? [{ key, active, llmKey: u.email }] : [];
+    });
+    return rankByActivity(candidates, limit, boost).map((e) => ({ user_id: e.key, ...snapshot.userNames.get(e.key)!, active: e.active }));
+  }
   const rows = await col.usageDaily
     .aggregate<{ _id: ObjectId; active: number }>([
       { $match: { day: { $gte: sinceDay } } },
@@ -233,7 +327,15 @@ export async function topUsersByActivity(
 
 // ---- Read path: heatmap (per-day intensity) ----
 
+const detailCountCache = ttlCache<string, Map<string, number>>(5000, 64);
+const detailCountInflight = new Map<string, Promise<Map<string, number>>>();
 async function dailyCounts(match: Record<string, unknown>, sinceDay: string): Promise<Map<string, number>> {
+  const key = `${usageDay(Date.now())}:${sinceDay}:${JSON.stringify(match)}`;
+  const hit = detailCountCache.get(key);
+  if (hit) return new Map(hit);
+  const joined = detailCountInflight.get(key);
+  if (joined) return new Map(await joined);
+  const pull = (async () => {
   const rows = await col.usageDaily
     .aggregate<{ _id: string; count: number }>([
       { $match: { ...match, day: { $gte: sinceDay } } },
@@ -241,6 +343,16 @@ async function dailyCounts(match: Record<string, unknown>, sinceDay: string): Pr
     ])
     .toArray();
   return new Map(rows.map((r) => [r._id, r.count]));
+  })();
+  // Bound retained snapshots. Uncached overflow reads still return honest data.
+  if (detailCountInflight.size < 64) detailCountInflight.set(key, pull);
+  try {
+    const result = await pull;
+    detailCountCache.set(key, result);
+    return new Map(result);
+  } finally {
+    if (detailCountInflight.get(key) === pull) detailCountInflight.delete(key);
+  }
 }
 
 // Per-day count of distinct apps this user touched (heatmap intensity).
@@ -346,6 +458,8 @@ function weekdayOf(day: string): number {
 // against a shared peak so they stay comparable side by side; omit it and each
 // heatmap anchors to its own busiest day. Either way it is floored at
 // MIN_SCALE_MAX.
+const labelCache = ttlCache<string, string[]>(60_000, 16);
+
 export function buildHeatmap(
   countsByDay: Map<string, number>,
   nowMs: number,
@@ -365,14 +479,19 @@ export function buildHeatmap(
   const timeZone = opts.timeZone ?? config.timezone;
   // Ordered, de-duplicated day labels (dedupe guards DST-transition wobble from
   // the fixed 24h step).
-  const labels: string[] = [];
-  let prev = '';
-  for (let i = days - 1; i >= 0; i--) {
-    const d = usageDay(nowMs - i * 86_400_000, timeZone);
-    if (d !== prev) {
-      labels.push(d);
-      prev = d;
+  const labelKey = `${timeZone}:${nowMs}:${days}`;
+  let labels = labelCache.get(labelKey);
+  if (!labels) {
+    labels = [];
+    let prev = '';
+    for (let i = days - 1; i >= 0; i--) {
+      const d = usageDay(nowMs - i * 86_400_000, timeZone);
+      if (d !== prev) {
+        labels.push(d);
+        prev = d;
+      }
     }
+    labelCache.set(labelKey, labels);
   }
 
   // Two passes: the shading anchor has to be known before any cell can be shaded.
