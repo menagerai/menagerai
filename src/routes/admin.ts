@@ -447,18 +447,29 @@ adminRouter.get('/users/:id/llm', (req, res) =>
     return id && target ? buildActivity(userActivity(id, target.email), true) : null;
   }));
 
-adminRouter.get('/users/:id', async (req, res) => {
-  const id = oid(req.params.id);
-  if (!id) return res.status(404).send('Not found');
+async function userAccessPreview(idString: string) {
+  const id = oid(idString);
+  if (!id) return null;
   const target = await col.users.findOne({ _id: id });
-  if (!target) return res.status(404).send('Not found');
+  if (!target) return null;
   const [roles, apps] = await Promise.all([
     col.roles.find().sort({ key: 1 }).toArray(),
     col.apps.find({ status: 'active' }).sort({ name: 1 }).toArray(),
   ]);
-  // Access preview: what can this user reach? (binary)
   const targetRoles = roles.filter((r) => (target.roles || []).includes(r.key));
   const access = apps.map((a) => ({ app: a.key, allowed: decideFrom(target, a, targetRoles).allowed }));
+  return { id, target, roles, apps, access };
+}
+adminRouter.get('/users/:id/access-preview', async (req, res) => {
+  const preview = await userAccessPreview(req.params.id);
+  if (!preview) return res.status(404).send('Not found');
+  res.set({ 'Cache-Control': 'no-store', 'X-Menagerai-Fragment': 'access-preview' });
+  res.render('partials/user-access-preview', preview);
+});
+adminRouter.get('/users/:id', async (req, res) => {
+  const preview = await userAccessPreview(req.params.id);
+  if (!preview) return res.status(404).send('Not found');
+  const { id, target, roles, apps, access } = preview;
   // Usage: most-used apps + an activity heatmap (apps active per day).
   const [topApps, activity] = await Promise.all([
     topAppsForUser(target._id as ObjectId, config.usageTopLimit),
@@ -487,7 +498,7 @@ adminRouter.post('/users/:id/roles', async (req, res) => {
   const base = `/admin/users/${req.params.id}`;
   try {
     await usersSvc.setRoles(req.params.id, req.body.roles, actor(req));
-    flash(res, base, 'flash.rolesUpdated');
+    flash(res, base, 'flash.rolesUpdated', undefined, undefined, { url: base + '/access-preview', target: 'userAccessPreview' });
   } catch (err) {
     fail(res, base, err);
   }
@@ -638,16 +649,19 @@ adminRouter.post('/apps', async (req, res) => {
   }
 });
 
+adminRouter.get('/app-groups/order', async (_req, res) => {
+  res.set('Cache-Control', 'no-store').json({ keys: (await groupsSvc.listGroups()).map((group) => group.key) });
+});
+
 adminRouter.get('/apps/:key/llm', (req, res) =>
   sendLlmFragment(res, 'partials/activity', async () => {
     const app = await col.apps.findOne({ key: req.params.key });
     return app ? buildActivity(appActivity(app.key), true) : null;
   }));
 
-adminRouter.get('/apps/:key', async (req, res) => {
-  const app = await col.apps.findOne({ key: req.params.key });
-  if (!app) return res.status(404).send('Not found');
-  // Who can access this app? (binary)
+async function appAccessPreview(key: string) {
+  const app = await col.apps.findOne({ key });
+  if (!app) return null;
   const [users, roles] = await Promise.all([
     col.users.find({ status: 'active' }).toArray(),
     col.roles.find().toArray(),
@@ -656,6 +670,18 @@ adminRouter.get('/apps/:key', async (req, res) => {
   const access = users.filter((u) => decideFrom(u, app,
     (u.roles || []).flatMap((key) => { const r = byRole.get(key); return r ? [r] : []; }),
   ).allowed).map((u) => ({ email: u.email }));
+  return { app, access };
+}
+adminRouter.get('/apps/:key/access-preview', async (req, res) => {
+  const preview = await appAccessPreview(req.params.key);
+  if (!preview) return res.status(404).send('Not found');
+  res.set({ 'Cache-Control': 'no-store', 'X-Menagerai-Fragment': 'access-preview' });
+  res.render('partials/app-access-preview', preview);
+});
+adminRouter.get('/apps/:key', async (req, res) => {
+  const preview = await appAccessPreview(req.params.key);
+  if (!preview) return res.status(404).send('Not found');
+  const { app, access } = preview;
   // Usage: power users + an activity heatmap (users active per day).
   const [topUsers, activity, groups] = await Promise.all([
     topUsersForApp(app.key, config.usageTopLimit),
@@ -678,7 +704,7 @@ adminRouter.post('/apps/:key', async (req, res) => {
       { name: req.body.name, description: req.body.description, status: req.body.status, public_paths: req.body.public_paths, default_base_url: req.body.default_base_url, group: req.body.group },
       actor(req),
     );
-    flash(res, base, 'flash.appUpdated');
+    flash(res, base, 'flash.appUpdated', undefined, undefined, { url: base + '/access-preview', target: 'appAccessPreview' });
   } catch (err) {
     fail(res, base, err);
   }

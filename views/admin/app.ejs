@@ -72,15 +72,6 @@
 </table>
 </div>
 
-<h2><%= t('app.whoCanAccess') %></h2>
-<div class="table-scroll">
-<table>
-  <thead><tr><th><%= t('app.colUser') %></th></tr></thead>
-  <tbody>
-    <% access.forEach(function(a){ %><tr><td><%= a.email %></td></tr><% }) %>
-    <% if (access.length === 0) { %><tr><td class="muted"><%= t('common.noneYet') %></td></tr><% } %>
-  </tbody>
-</table>
-</div>
+<%- include('../partials/app-access-preview') %>
 
 <%- include('../partials/foot') %>

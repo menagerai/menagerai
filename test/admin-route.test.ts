@@ -159,6 +159,63 @@ beforeEach(() => {
   h.appFind.mockReturnValue({ sort: () => ({ toArray: async () => [] }) });
 });
 
+describe('access-preview fragments after policy saves', () => {
+  it('renders changed user access after removing roles, with no activity/LLM scans', async () => {
+    let target = { _id: targetId, email: 't@example.com', status: 'active', roles: ['staff'] };
+    h.findOne.mockImplementation(async () => target);
+    h.updateOne.mockImplementation(async (_filter, update) => { target = { ...target, ...update.$set }; return {}; });
+    h.roleFind.mockReturnValue({ sort: () => ({ toArray: async () => [{ key: 'staff', grants: [{ app: '<crm>' }] }] }) });
+    h.appFind.mockReturnValue({ sort: () => ({ toArray: async () => [{ key: '<crm>', status: 'active' }] }) });
+    const app = renderApp(admin), url = `/admin/users/${targetId}/access-preview`;
+    const before = await request(app).get(url);
+    expect(before.status).toBe(200); expect(before.text).toContain('✓');
+    expect(before.text).toContain('&lt;crm&gt;'); expect(before.text).not.toContain('<html');
+    const saved = await request(app).post(`/admin/users/${targetId}/roles`).set('X-Menagerai-Enhance', '1').send('');
+    expect(saved.body.accessPreview).toEqual({ url, target: 'userAccessPreview' });
+    vi.mocked(dailyCountsForUser).mockClear(); llm.fetchUserLlmDaily.mockClear(); h.appFind.mockClear(); h.roleFind.mockClear();
+    const after = await request(app).get(url);
+    expect(after.status).toBe(200); expect(after.text).not.toContain('✓'); expect(after.text).toContain('—');
+    expect(after.headers['x-menagerai-fragment']).toBe('access-preview'); expect(after.headers['cache-control']).toBe('no-store');
+    expect(h.appFind).toHaveBeenCalledTimes(1); expect(h.roleFind).toHaveBeenCalledTimes(1);
+    expect(dailyCountsForUser).not.toHaveBeenCalled(); expect(llm.fetchUserLlmDaily).not.toHaveBeenCalled();
+  });
+  it('removes users from a disabled app preview and preserves native POST redirects', async () => {
+    let appDoc = { key: 'crm', name: 'CRM', status: 'active', public_paths: [], default_base_url: null };
+    h.appFindOne.mockImplementation(async () => appDoc);
+    h.appUpdateOne.mockImplementation(async (_filter, update) => { appDoc = { ...appDoc, ...update.$set }; return {}; });
+    h.userFind.mockReturnValue({ toArray: async () => [{ status: 'active', email: '<staff>@example.com', roles: ['staff'] }] });
+    h.roleFind.mockReturnValue({ toArray: async () => [{ key: 'staff', grants: [{ app: 'crm' }] }] });
+    const app = renderApp(admin), url = '/admin/apps/crm/access-preview';
+    const before = await request(app).get(url);
+    expect(before.status).toBe(200); expect(before.text).toContain('&lt;staff&gt;@example.com');
+    const saved = await request(app).post('/admin/apps/crm').set('X-Menagerai-Enhance', '1').send('name=CRM&status=disabled&public_paths=[]');
+    expect(saved.body.ok).toBe(true); expect(saved.body.accessPreview).toEqual({ url, target: 'appAccessPreview' });
+    vi.mocked(dailyCountsForApp).mockClear(); llm.fetchAppLlmDaily.mockClear(); h.userFind.mockClear(); h.roleFind.mockClear();
+    const after = await request(app).get(url);
+    expect(after.status).toBe(200); expect(after.text).not.toContain('staff&gt;'); expect(after.text).toContain('data-access-preview="app"');
+    expect(h.userFind).toHaveBeenCalledTimes(1); expect(h.roleFind).toHaveBeenCalledTimes(1);
+    expect(dailyCountsForApp).not.toHaveBeenCalled(); expect(llm.fetchAppLlmDaily).not.toHaveBeenCalled();
+    expect((await request(app).post('/admin/apps/crm').send('name=CRM&status=disabled&public_paths=[]')).status).toBe(302);
+  });
+  it('reauthorizes fragments and returns honest 404s', async () => {
+    expect((await request(renderApp({ roles: [] })).get(`/admin/users/${targetId}/access-preview`)).status).toBe(403);
+    expect((await request(renderApp({ roles: [] })).get('/admin/apps/crm/access-preview')).status).toBe(403);
+    expect((await request(renderApp(admin)).get('/admin/users/not-an-id/access-preview')).status).toBe(404);
+    h.findOne.mockResolvedValue(null); h.appFindOne.mockResolvedValue(null);
+    expect((await request(renderApp(admin)).get(`/admin/users/${targetId}/access-preview`)).status).toBe(404);
+    expect((await request(renderApp(admin)).get('/admin/apps/missing/access-preview')).status).toBe(404);
+  });
+});
+
+describe('ordering reconciliation read', () => {
+  it('returns ordered keys without activity work and reauthorizes the request', async () => {
+    const res = await request(appAs(admin)).get('/admin/app-groups/order');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ keys: [] });
+    expect((await request(appAs({ roles: [] })).get('/admin/app-groups/order')).status).toBe(403);
+  });
+});
+
 describe('admin authorization boundary (via router)', () => {
   it('blocks a non-admin from the admin area', async () => {
     const res = await request(appAs({ email: 'x@example.com', roles: ['staff'] }))

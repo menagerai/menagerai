@@ -1,0 +1,13 @@
+<section id="userAccessPreview" data-access-preview="user">
+<h2><%= t('user.accessPreview') %></h2>
+<div class="table-scroll">
+<table>
+  <thead><tr><th><%= t('user.colApp') %></th><th><%= t('user.colAccess') %></th></tr></thead>
+  <tbody>
+    <% access.forEach(function(a){ %>
+      <tr><td><%= a.app %></td><td><%= a.allowed ? '✓' : '—' %></td></tr>
+    <% }) %>
+  </tbody>
+</table>
+</div>
+</section>
