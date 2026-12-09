@@ -23,6 +23,10 @@ export function flash(res: Response, base: string, key: string, vars?: Record<st
   const t = res.locals?.t as ((k: string, v?: Record<string, string | number>) => string) | undefined;
   const msg = t ? t(key, vars) : translate(DEFAULT_LANG, key, vars);
   const lvl = level || inferLevel(translate(DEFAULT_LANG, key, vars));
+  if (res.req?.get('X-Menagerai-Enhance') === '1') {
+    res.status(lvl === 'error' ? 400 : 200).json({ ok: lvl !== 'error', message: msg, level: lvl, redirect: base });
+    return;
+  }
   const sep = base.includes('?') ? '&' : '?';
   res.redirect(`${base}${sep}msg=${encodeURIComponent(msg)}&lvl=${lvl}`);
 }
