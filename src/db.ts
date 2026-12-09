@@ -1,7 +1,7 @@
 import { MongoClient, Db } from 'mongodb';
 import { config } from './config';
 import { Collections, StoreBackend } from './store/types';
-import { openSqlite } from './store/sqlite';
+import { openSqliteAsync } from './store/sqlite-async';
 import { refreshProviderConfig } from './idp/config';
 
 // The app talks to `col` — a backend-agnostic set of collections (see
@@ -41,7 +41,7 @@ export async function connect(): Promise<void> {
       apiKeys: db.collection('api_keys'),
     } as unknown as Collections;
   } else {
-    sqliteBackend = openSqlite(config.sqlitePath);
+    sqliteBackend = await openSqliteAsync(config.sqlitePath);
     col = sqliteBackend.col;
   }
   await ensureIndexes();
@@ -67,6 +67,8 @@ export async function ensureIndexes(): Promise<void> {
   // Usage: unique (user, app, day) is the idempotency key and the per-user/app
   // totals index; the two secondaries serve per-app reads and per-user heatmaps.
   await col.usageDaily.createIndex({ user_id: 1, app_key: 1, day: 1 }, { unique: true });
+  // Global dashboard rankings filter by day without a user/app prefix.
+  await col.usageDaily.createIndex({ day: 1 });
   await col.usageDaily.createIndex({ app_key: 1, day: 1 });
   await col.usageDaily.createIndex({ user_id: 1, day: 1 });
   // API keys: hash lookup is the auth hot path (unique); per-owner index serves
