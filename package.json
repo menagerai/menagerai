@@ -4,6 +4,9 @@
   "description": "Menagerai — one login, per-app access control, and usage analytics for the apps you deploy",
   "license": "LGPL-3.0-only",
   "private": true,
+  "engines": {
+    "node": ">=20.19.0"
+  },
   "main": "dist/server-all.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -24,7 +27,7 @@
     "dotenv": "^16.4.5",
     "ejs": "^3.1.10",
     "express": "^4.21.1",
-    "mongodb": "^6.10.0",
+    "mongodb": "^7.10.0",
     "multer": "^2.5.0",
     "openid-client": "^5.7.0",
     "sortablejs": "^1.15.7",
