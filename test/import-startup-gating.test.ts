@@ -1,0 +1,56 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { ObjectId } from 'mongodb';
+import { openSqlite } from '../src/store/sqlite';
+import type { StoreBackend } from '../src/store/types';
+const h = vi.hoisted(() => ({ col: {} as any, check: vi.fn(), install: vi.fn(), provision: vi.fn() }));
+vi.mock('../src/db', () => ({ connect: async () => {}, close: async () => {}, get col() { return h.col; } }));
+vi.mock('../src/app', () => ({ buildPublicApp: () => ({ listen: () => ({}) }), buildGatewayApp: () => ({ listen: () => ({}) }) }));
+vi.mock('../src/startup', () => ({ runStartupChecks: h.check, logStartupProblems: () => {} }));
+vi.mock('../src/bootstrap', () => ({ ensureSuperadmin: async () => {}, ensureDemoApp: async () => {} }));
+vi.mock('../src/shutdown', () => ({ installShutdown: h.install }));
+vi.mock('../src/idp', () => ({ getIdentityProvider: () => ({ provisioning: { createUser: h.provision } }) }));
+let backend: StoreBackend;
+let id: ObjectId;
+beforeEach(async () => {
+  vi.resetModules(); vi.useFakeTimers(); h.install.mockReset(); h.check.mockReset(); h.provision.mockReset();
+  backend = openSqlite(':memory:'); h.col = backend.col;
+  const actor = new ObjectId(); id = new ObjectId();
+  await h.col.users.insertOne({ _id: actor, email: 'admin@example.test', status: 'active', roles: ['system_admin'] });
+  await h.col.emailRules.insertOne({ type: 'domain', pattern: 'example.test', status: 'active' });
+  await h.col.importJobs.insertOne({ _id: id, key: 'persisted', actor_user_id: String(actor), roster: [{ email: 'private@example.test', name: 'Private' }], options: {}, status: 'queued', processed: 0, active_chunk: false, result: { counts: {}, problems: [], role: null }, created_at: new Date(), updated_at: new Date() });
+  h.provision.mockResolvedValue({ id: 'idp-private' });
+});
+afterEach(async () => {
+  await h.install.mock.calls[0]?.[0].stopWorker?.();
+  vi.useRealTimers(); await backend.close();
+});
+it.each(['web', 'all'])('%s leaves persisted imports unclaimed during preflight and after failed preflight', async (entry) => {
+  let complete!: (value: { ok: boolean }) => void;
+  h.check.mockReturnValue(new Promise((r) => { complete = r; }));
+  const claim = vi.spyOn(h.col.importJobs, 'updateOne');
+  await import(`../src/server-${entry}.ts`);
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(h.install).not.toHaveBeenCalled();
+  expect(claim).not.toHaveBeenCalled();
+  complete({ ok: false });
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(h.install).toHaveBeenCalledTimes(1);
+  expect(claim).not.toHaveBeenCalled();
+  expect((await h.col.importJobs.findOne({ _id: id })).status).toBe('queued');
+  expect(h.provision).not.toHaveBeenCalled();
+  expect(await h.col.users.findOne({ email: 'private@example.test' })).toBeNull();
+});
+it.each(['web', 'all'])('%s starts the persisted import worker only after successful preflight', async (entry) => {
+  let complete!: (value: { ok: boolean }) => void;
+  h.check.mockReturnValue(new Promise((r) => { complete = r; }));
+  await import(`../src/server-${entry}.ts`);
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(h.provision).not.toHaveBeenCalled();
+  complete({ ok: true });
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(h.install).toHaveBeenCalledTimes(1);
+  expect(h.install.mock.calls[0][0].stopWorker).toEqual(expect.any(Function));
+  expect((await h.col.importJobs.findOne({ _id: id })).status).toBe('succeeded');
+  expect(h.provision).toHaveBeenCalledTimes(1);
+  expect(await h.col.users.findOne({ email: 'private@example.test' })).toMatchObject({ logto_user_id: 'idp-private' });
+});

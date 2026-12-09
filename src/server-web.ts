@@ -30,7 +30,7 @@ async function main(): Promise<void> {
       console.log('  WARNING: GATEWAY_PUBLIC=true — verify is also mounted on the web app; set it false for the isolated end-state');
     }
   });
-  installShutdown({ servers: [publicServer], closeStore: close, stopWorker: config.demoMode ? undefined : startImportWorker() });
+  installShutdown({ servers: [publicServer], closeStore: close, stopWorker: startup.ok && !config.demoMode ? startImportWorker() : undefined });
 }
 
 main().catch((err) => {

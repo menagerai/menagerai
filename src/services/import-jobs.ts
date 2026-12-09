@@ -7,7 +7,10 @@ import { importRoster } from './users';
 import { ApiError, NotFoundError } from './errors';
 
 const inflight = new Map<string, Promise<void>>();
+const submissions = new Set<Promise<unknown>>();
+const queueLookups = new Set<Promise<void>>();
 let admissionStopped = false;
+let resetPaused = false;
 const MAX_ACTIVE = 2, CHUNK_SIZE = 25, LEASE_MS = 15 * 60_000, RUN_MS = 5 * 60_000;
 const digest = (s: string) => createHash('sha256').update(s).digest('hex');
 function publicJob(job: ImportJob) {
@@ -20,7 +23,7 @@ async function resolve(id: string): Promise<ImportJob> {
   return job;
 }
 function kick(id: string): void {
-  if (admissionStopped || inflight.has(id) || inflight.size >= MAX_ACTIVE) return;
+  if (admissionStopped || resetPaused || inflight.has(id) || inflight.size >= MAX_ACTIVE) return;
   const work = Promise.resolve().then(() => execute(id)).catch(() => {
     // Persisted lease/active-chunk state remains the recovery authority if even
     // error persistence fails. Never log private rosters or provider responses.
@@ -40,7 +43,7 @@ async function execute(id: string): Promise<void> {
     while (job.processed < job.roster.length) {
       const admin = ObjectId.isValid(job.actor_user_id) && await col.users.findOne({ _id: new ObjectId(job.actor_user_id) });
       if (!admin || admin.status !== 'active' || !admin.roles?.includes('system_admin')) throw new Error('Job owner is no longer an administrator');
-      if (admissionStopped || Date.now() - began >= RUN_MS) {
+      if (admissionStopped || resetPaused || Date.now() - began >= RUN_MS) {
         await col.importJobs.updateOne(filter, { $set: { status: 'paused', lease_until: null, updated_at: new Date() } });
         return;
       }
@@ -73,7 +76,17 @@ async function execute(id: string): Promise<void> {
   }
 }
 
+async function admitImportMutation<T>(work: () => Promise<T>): Promise<T> {
+  if (resetPaused) throw new ApiError(503, 'flash.importParseFailed');
+  const pending = Promise.resolve().then(work);
+  submissions.add(pending);
+  try { return await pending; } finally { submissions.delete(pending); }
+}
+
 export async function createImportJob(roster: { email: string; name: string }[], options: ImportJob['options'], actorId: string, idempotencyKey: string = randomUUID()) {
+  return admitImportMutation(() => createJob(roster, options, actorId, idempotencyKey));
+}
+async function createJob(roster: { email: string; name: string }[], options: ImportJob['options'], actorId: string, idempotencyKey: string) {
   if (!Array.isArray(roster) || roster.length > 5000) throw new ApiError(400, 'flash.importTooManyRows', { max: 5000 });
   if (idempotencyKey.length > 200) throw new ApiError(400, 'flash.importParseFailed');
   const normalized = roster.map((r) => ({ email: String(r.email || '').trim().toLowerCase(), name: String(r.name || '').trim() }));
@@ -108,6 +121,9 @@ export async function getImportJob(id: string) {
   return publicJob(job);
 }
 export async function resumeImportJob(id: string, actorId: string) {
+  return admitImportMutation(() => resumeJob(id, actorId));
+}
+async function resumeJob(id: string, actorId: string) {
   const job = await resolve(id);
   if (job.actor_user_id !== actorId || job.status !== 'paused' || job.active_chunk) throw new ApiError(409, 'flash.importParseFailed');
   await col.importJobs.updateOne({ _id: job._id, status: 'paused', active_chunk: false }, { $set: { status: 'queued', error: '', updated_at: new Date() } });
@@ -115,14 +131,24 @@ export async function resumeImportJob(id: string, actorId: string) {
   return getImportJob(id);
 }
 
+// Resets own a temporary admission fence, independent of permanent shutdown.
+// Only a successful wipe/reseed may release it; failures remain fail-closed.
+export async function pauseImportJobs(): Promise<() => void> {
+  resetPaused = true;
+  await Promise.allSettled([...submissions, ...queueLookups]);
+  await Promise.all([...inflight.values()]);
+  return () => { resetPaused = false; };
+}
+
 export function startImportWorker(): () => Promise<void> {
   admissionStopped = false;
   let polling: Promise<void> | undefined;
   const timer = setInterval(() => {
-    if (admissionStopped || polling || inflight.size >= MAX_ACTIVE) return;
+    if (admissionStopped || resetPaused || polling || inflight.size >= MAX_ACTIVE) return;
     polling = col.importJobs.find({ status: 'queued' }).sort({ created_at: 1 }).limit(MAX_ACTIVE).toArray().then((jobs) => {
-      if (!admissionStopped) jobs.forEach((job) => kick(String(job._id)));
-    }).catch(() => { console.error('Import queue unavailable'); }).finally(() => { polling = undefined; });
+      if (!admissionStopped && !resetPaused) jobs.forEach((job) => kick(String(job._id)));
+    }).catch(() => { console.error('Import queue unavailable'); }).finally(() => { queueLookups.delete(polling!); polling = undefined; });
+    queueLookups.add(polling);
   }, 5000);
   timer.unref();
   return async () => {

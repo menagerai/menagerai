@@ -40,7 +40,7 @@ async function main(): Promise<void> {
   const gatewayServer = buildGatewayApp().listen(config.gatewayPort, () => {
     console.log(`gateway verify (internal) listening on :${config.gatewayPort}`);
   });
-  installShutdown({ servers: [publicServer, gatewayServer], closeStore: close, stopWorker: config.demoMode ? undefined : startImportWorker() });
+  installShutdown({ servers: [publicServer, gatewayServer], closeStore: close, stopWorker: startup.ok && !config.demoMode ? startImportWorker() : undefined });
 }
 
 main().catch((err) => {

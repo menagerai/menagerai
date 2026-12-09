@@ -22,6 +22,7 @@ vi.mock('../src/db', () => {
       audit: coll(),
       usageDaily: coll(),
       apiKeys: coll(),
+      importJobs: coll(),
     },
   };
 });
@@ -42,9 +43,9 @@ afterEach(() => {
 });
 
 describe('performReset', () => {
-  it('wipes all 8 collections, reseeds, invalidates caches, and returns to idle', async () => {
+  it('wipes all 9 collections, reseeds, invalidates caches, and returns to idle', async () => {
     await performReset();
-    expect(h.deleteMany).toHaveBeenCalledTimes(8);
+    expect(h.deleteMany).toHaveBeenCalledTimes(9);
     expect(h.seedDemo).toHaveBeenCalledTimes(1);
     expect(h.evictAll).toHaveBeenCalledTimes(1);
     expect(h.evictUser).toHaveBeenCalledWith('u1');
@@ -68,7 +69,7 @@ describe('armReset', () => {
     armReset();
     expect(getResetAt()).not.toBeNull();
     await vi.advanceTimersByTimeAsync(10 * 60_000);
-    expect(h.deleteMany).toHaveBeenCalledTimes(8);
+    expect(h.deleteMany).toHaveBeenCalledTimes(9);
     expect(getResetAt()).toBeNull();
     armReset(); // a fresh window after the reset
     expect(getResetAt()).not.toBeNull();
