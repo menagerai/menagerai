@@ -115,6 +115,10 @@ export const config = {
     accessMax: positiveInt('ACCESS_RATE_LIMIT_MAX', 600, 1_000_000),
     launcherMax: positiveInt('LAUNCHER_RATE_LIMIT_MAX', 120, 1_000_000),
     demoLoginMax: positiveInt('DEMO_LOGIN_RATE_LIMIT_MAX', 120, 1_000_000),
+    adminMax: positiveInt('ADMIN_RATE_LIMIT_MAX', 300, 1_000_000),
+    signInMax: positiveInt('SIGN_IN_RATE_LIMIT_MAX', 120, 1_000_000),
+    apiMax: positiveInt('API_RATE_LIMIT_MAX', 600, 1_000_000),
+    apiAuthFailureMax: positiveInt('API_AUTH_FAILURE_RATE_LIMIT_MAX', 60, 1_000_000),
   },
 
   decisionCacheTtlMs: int('DECISION_CACHE_TTL_MS', 30_000),

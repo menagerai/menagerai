@@ -5,7 +5,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
-  cfg: { demoMode: true, brandName: 'Menagerai', rateLimit: { windowMs: 60000, accessMax: 600, launcherMax: 120, demoLoginMax: 120 } },
+  cfg: { demoMode: true, brandName: 'Menagerai', rateLimit: { windowMs: 60000, accessMax: 600, launcherMax: 120, demoLoginMax: 120, adminMax: 300, signInMax: 120, apiMax: 600, apiAuthFailureMax: 60 } },
   usersFindOne: vi.fn(),
   usersUpdateOne: vi.fn(),
   createSession: vi.fn(async () => 'sid1'),

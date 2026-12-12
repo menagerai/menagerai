@@ -80,7 +80,7 @@ vi.mock('../src/idp', () => ({
   }),
 }));
 vi.mock('../src/idp/config', () => ({ managementConfigured: h.managementConfigured }));
-vi.mock('../src/config', () => ({ config: { superadminEmail: 'admin@example.com', llmTimeoutMs: 60000, usageHeatmapDays: 365, dashboardTopLimit: 6, usageTopLimit: 10, defaultBaseUrls: [] } }));
+vi.mock('../src/config', () => ({ config: { superadminEmail: 'admin@example.com', llmTimeoutMs: 60000, usageHeatmapDays: 365, dashboardTopLimit: 6, usageTopLimit: 10, defaultBaseUrls: [], rateLimit: { windowMs: 60000, accessMax: 600, launcherMax: 120, demoLoginMax: 120, adminMax: 300, signInMax: 120, apiMax: 600, apiAuthFailureMax: 60 } } }));
 // Keep the REAL matchEmail (the import route uses it); override only emailAllowed.
 vi.mock('../src/rules', async (orig) => ({ ...(await orig<Record<string, unknown>>()), emailAllowed: vi.fn(async () => true) }));
 vi.mock('../src/services/import-jobs', () => ({ createImportJob: h.createImportJob, getImportJob: h.getImportJob, resumeImportJob: h.resumeImportJob }));

@@ -5,6 +5,7 @@ import { flash } from '../flash';
 import { col } from '../db';
 import { decideFrom } from '../decide';
 import { requireAdmin } from '../middleware/auth';
+import { adminRateLimit } from '../middleware/rate-limit';
 import { adminCsrf, validateAdminCsrf } from '../middleware/csrf';
 import { config } from '../config';
 import { managementConfigured } from '../idp/config';
@@ -29,7 +30,7 @@ const importUpload = multer({ storage: multer.memoryStorage(), limits: { fileSiz
 const IMPORT_MAX_ROWS = 5000;
 
 export const adminRouter = Router();
-adminRouter.use(requireAdmin);
+adminRouter.use(requireAdmin, adminRateLimit);
 adminRouter.use(adminCsrf);
 
 // Expose the active path so the sidebar can highlight the current section
