@@ -90,6 +90,15 @@ describe('safeReturnTo — open-redirect defense', () => {
     expect(safeReturnTo(undefined)).toBe('/');
     expect(safeReturnTo(123 as unknown)).toBe('/');
   });
+  it('rejects paths a browser would normalize into another origin', () => {
+    expect(safeReturnTo('/\t/evil.com')).toBe('/');
+    expect(safeReturnTo('/\n/evil.com')).toBe('/');
+    expect(safeReturnTo('/\\/evil.com')).toBe('/');
+    expect(safeReturnTo('/%2F/evil.com')).toBe('/%2F/evil.com'); // encoded slash stays a path
+  });
+  it('keeps the query and fragment of a same-origin path', () => {
+    expect(safeReturnTo('/apps/demo?tab=1#top')).toBe('/apps/demo?tab=1#top');
+  });
 });
 
 describe('syncedNameFromClaims — Logto → portal name pull', () => {

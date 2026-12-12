@@ -67,11 +67,19 @@ export function syncedNameFromClaims(currentName: string | undefined, claimName:
 
 // Only allow same-host relative paths as a post-login redirect target — never an
 // absolute or protocol-relative URL (open-redirect defense).
+const RETURN_TO_BASE = 'http://return-to.invalid';
 export function safeReturnTo(value: unknown): string {
-  if (typeof value !== 'string') return '/';
-  if (!value.startsWith('/')) return '/';
-  if (value.startsWith('//') || value.startsWith('/\\')) return '/';
-  return value;
+  if (typeof value !== 'string' || !value.startsWith('/')) return '/';
+  // Resolve with the WHATWG URL parser browsers use, so tricks they normalize
+  // (`//host`, `/\\host`, `/\t/host`) are judged as the browser would see them.
+  let url: URL;
+  try {
+    url = new URL(value, RETURN_TO_BASE);
+  } catch {
+    return '/';
+  }
+  if (url.origin !== RETURN_TO_BASE) return '/';
+  return url.pathname + url.search + url.hash;
 }
 
 // Extract a bare hostname from a value that may be a URL, host:port, or host.

@@ -8,7 +8,9 @@ export type Validation<T> =
   | { ok: false; error: string; vars?: Record<string, string | number> };
 
 const KEY_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+// Domain labels exclude '.', so every dot has exactly one way to match: linear
+// time on adversarial input (the old `[^@\s]+\.[^@\s]+` backtracked polynomially).
+const EMAIL_RE = /^[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+$/;
 const METHODS = ['*', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 
 // App and role keys: url-safe, lowercase, immutable. An app key is also a URL
@@ -101,10 +103,16 @@ export function decodeCsvBuffer(buf: Buffer): string {
   return buf.toString('utf8');
 }
 
+// Upper bound for a roster CSV upload, in bytes.
+export const IMPORT_MAX_BYTES = 2 * 1024 * 1024;
+
 // Minimal RFC 4180-style CSV reader for roster imports. Supports quoted fields,
 // doubled quotes, CRLF/LF line endings, and preserves the same 2-D cell shape that
 // parseRoster already consumes.
 export function parseCsvRows(text: string): unknown[][] {
+  // Decoded text never has more chars than the upload had bytes; enforce it here
+  // too so the parser stays bounded whatever transport feeds it.
+  if (text.length > IMPORT_MAX_BYTES) throw new RangeError(`CSV exceeds ${IMPORT_MAX_BYTES} characters`);
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = '';
