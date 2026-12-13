@@ -79,7 +79,10 @@ export function safeReturnTo(value: unknown): string {
     return '/';
   }
   if (url.origin !== RETURN_TO_BASE) return '/';
-  return url.pathname + url.search + url.hash;
+  // Check what we RETURN, not just the input: normalizing dot segments can turn
+  // a same-origin input into an off-origin output (`/a/..//evil.com` → `//evil.com`).
+  const out = url.pathname + url.search + url.hash;
+  return new URL(out, RETURN_TO_BASE).origin === RETURN_TO_BASE ? out : '/';
 }
 
 // Extract a bare hostname from a value that may be a URL, host:port, or host.
