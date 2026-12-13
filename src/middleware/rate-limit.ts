@@ -2,9 +2,11 @@ import type { Request, Response } from 'express';
 import { rateLimit, ipKeyGenerator, Options } from 'express-rate-limit';
 import { isIPv4 } from 'node:net';
 import { config } from '../config';
+import { isRecentlyAuthenticatedKey } from './apiKeyAuth';
 
 // Process-local admission limits, not fleet-wide quotas. Keys are verified
-// identities, never client-controlled forwarding headers or rotating tokens.
+// identities or the real client address, never client-written forwarding
+// entries or rotating tokens.
 // Every limiter shares the window, headers and 429 body; only its budget, key
 // and (optionally) which responses count differ.
 function limiter(identifier: string, limit: number, keyGenerator: Options['keyGenerator'], extra: Partial<Options> = {}) {
@@ -19,11 +21,13 @@ function limiter(identifier: string, limit: number, keyGenerator: Options['keyGe
   });
 }
 
-// Pre-authentication routes have no verified identity. Use the actual socket
-// peer, not spoofable forwarding headers; reverse-proxy visitors share a budget.
-function peerKey(req: Request): string {
-  const peer = req.socket.remoteAddress || 'unknown';
-  const address = peer.toLowerCase().startsWith('::ffff:') && isIPv4(peer.slice(7)) ? peer.slice(7) : peer;
+// Pre-authentication routes have no verified identity: key on the real client
+// address. req.ip already skips the configured trusted proxies (see
+// config.trustedProxies), so entries a client writes into X-Forwarded-For are
+// never reached. IPv4-mapped IPv6 is normalized; IPv6 is grouped by the library.
+function clientKey(req: Request): string {
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const address = ip.toLowerCase().startsWith('::ffff:') && isIPv4(ip.slice(7)) ? ip.slice(7) : ip;
   return ipKeyGenerator(address);
 }
 
@@ -40,11 +44,11 @@ export const accessRateLimit = limiter('access', config.rateLimit.accessMax, (_r
   return subject;
 });
 
-export const demoLoginRateLimit = limiter('demo-login', config.rateLimit.demoLoginMax, peerKey);
+export const demoLoginRateLimit = limiter('demo-login', config.rateLimit.demoLoginMax, clientKey);
 
 // OIDC /login, /callback, /logout. Mounted per route: the auth router sits at
 // the app root, so a router-wide use() would throttle every page.
-export const signInRateLimit = limiter('sign-in', config.rateLimit.signInMax, peerKey);
+export const signInRateLimit = limiter('sign-in', config.rateLimit.signInMax, clientKey);
 
 export const launcherRateLimit = limiter('launcher', config.rateLimit.launcherMax, userKey('Launcher'));
 
@@ -52,11 +56,14 @@ export const launcherRateLimit = limiter('launcher', config.rateLimit.launcherMa
 export const adminRateLimit = limiter('admin', config.rateLimit.adminMax, userKey('Admin'));
 
 // Programmatic API, BEFORE requireApiKey: bounds unauthenticated key lookups per
-// peer. Only failed authentications spend this budget (req.apiKey is set only on
-// success), so well-behaved clients sharing a proxy are never charged for it.
-export const apiAuthFailureRateLimit = limiter('api-auth-failure', config.rateLimit.apiAuthFailureMax, peerKey, {
+// client. Only failed authentications spend this budget (req.apiKey is set only
+// on success), and keys this process recently authenticated bypass it, so a
+// legitimate integration sharing an address with an attacker keeps working.
+// Bypassed requests are still fully authenticated by requireApiKey.
+export const apiAuthFailureRateLimit = limiter('api-auth-failure', config.rateLimit.apiAuthFailureMax, clientKey, {
   skipSuccessfulRequests: true,
   requestWasSuccessful: (req: Request) => Boolean(req.apiKey),
+  skip: isRecentlyAuthenticatedKey,
 });
 
 // Programmatic API, AFTER requireApiKey: budgeted per key, so one runaway

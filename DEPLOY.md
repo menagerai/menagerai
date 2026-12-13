@@ -56,6 +56,15 @@ Order: **Logto setup → deploy Menagerai → bootstrap (seed) → gateway middl
 
 > **Data store.** The default is SQLite — a single file at `SQLITE_PATH`. Mount a persistent volume at its directory (e.g. `/app/data`) so it survives redeploys; the file and its parent dir are created on first run. To use MongoDB instead, set `MONGODB_CONN_STR` (and optionally `MONGODB_DB`); `SQLITE_PATH` is then ignored. No replica set is required for either backend.
 
+### Client IP addresses (Traefik and Cloudflare)
+
+Session IPs and the per-client rate limits use the visitor's real address, read from `X-Forwarded-For` through `TRUSTED_PROXIES`. The app walks the chain from the right and stops at the first address that is not a listed proxy.
+
+- **Traefik only (the default):** nothing to set. Traefik reaches the app from a private Docker address, which the default `loopback, linklocal, uniquelocal` trusts.
+- **Some entrypoints behind Cloudflare:** add Cloudflare's published ranges (<https://www.cloudflare.com/ips/>) to `TRUSTED_PROXIES`, keeping the defaults, e.g. `TRUSTED_PROXIES=loopback, linklocal, uniquelocal, 173.245.48.0/20, …`. Direct entrypoints keep working unchanged. In Traefik, set the entrypoints' `forwardedHeaders.trustedIPs` to the same Cloudflare ranges so Cloudflare's header is passed on; leave `forwardedHeaders.insecure` off. Cloudflare occasionally changes its ranges; update both lists when it does.
+- Never publish the app port (`3000`) directly on the host: every request must come through Traefik.
+- Only clients connecting from private addresses (e.g. over a VPN) can influence what the app reads further left in the chain, because private addresses are trusted as proxies.
+
 ## 3. First-run bootstrap (automatic — no wizard)
 
 Configuration is env-only; there is no `/setup` step. On startup Menagerai validates the required env (`PORTAL_BASE_URL`, `SUPERADMIN_EMAIL`, and all six `LOGTO_*`) **and** the live Logto connections (OIDC discovery, an M2M token, and one authenticated Management API call), then:
@@ -152,6 +161,15 @@ Order matters: ForwardAuth reports the request URI *as it sees it in the chain* 
                        (no proxy secret ⇒ demo rejects)
 [ ] Superadmin sees Demo App on the launcher and can use it
 [ ] Disable a test user in /admin → their /apps/demo access dies within ~30s
+[ ] Real client IPs:   sign in from two networks (e.g. laptop + phone on mobile data);
+                       /profile shows each network's public IP (compare with a "what's my IP" site)
+[ ] Spoof ignored:     sign in with header X-Forwarded-For: 203.0.113.9 (browser extension);
+                       /profile shows your real IP, not 203.0.113.9
+[ ] Cloudflare path:   repeat the first check through a Cloudflare-fronted host; a Cloudflare
+                       address instead of yours means its ranges are missing from TRUSTED_PROXIES
+                       or Traefik's forwardedHeaders.trustedIPs
+[ ] Per-client lockout: from network A, ~61 requests with a bad API key → the last returns 429;
+                       at the same time a valid key from network B → 200
 ```
 
 Tip: set `GATEWAY_LOG=1` on Menagerai and watch its container logs while you click through. Each gated request prints one line, e.g. `[gateway] GET /apps/demo/api/me (api) user=admin@example.com -> 200 allow (allow_role)`. Seeing these lines at all proves the ForwardAuth middleware is attached.

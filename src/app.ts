@@ -15,6 +15,17 @@ import { StartupCheck } from './startup';
 import { demoAuthRouter } from './demo/auth';
 import { demoLocals } from './demo/reset';
 
+// Both apps resolve req.ip (session IPs, per-client rate limits) through the same
+// trusted-proxy list. Express rejects an invalid entry here, at startup, rather
+// than silently trusting every forwarded header.
+function trustProxies(app: express.Express): void {
+  try {
+    app.set('trust proxy', config.trustedProxies);
+  } catch (err) {
+    throw new Error(`Invalid TRUSTED_PROXIES (${config.trustedProxies.join(', ')}): ${(err as Error).message}`);
+  }
+}
+
 // Shared tail handlers: an explicit 404 so an unmatched path (e.g. /gateway/verify
 // when it is NOT mounted) returns "Not found" rather than falling through, plus a
 // catch-all error handler.
@@ -33,7 +44,7 @@ function attachTail(app: express.Express): void {
 // the internal gateway app below.
 export function buildPublicApp(opts: { mountGateway: boolean; startup: StartupCheck }): express.Express {
   const app = express();
-  app.set('trust proxy', true);
+  trustProxies(app);
   app.set('view engine', 'ejs');
   app.set('views', path.resolve(__dirname, '..', 'views'));
 
@@ -104,7 +115,7 @@ export function buildPublicApp(opts: { mountGateway: boolean; startup: StartupCh
 // X-Forwarded-* headers only.
 export function buildGatewayApp(): express.Express {
   const app = express();
-  app.set('trust proxy', true);
+  trustProxies(app);
   app.use(cookieParser());
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
   app.use(gatewayRouter); // /gateway/verify

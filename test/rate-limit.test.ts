@@ -98,28 +98,36 @@ it('bounds admin UI work per admin user, before route handlers run', async () =>
   expect((await get('one')).status).toBe(200);
 });
 
-it('bounds OIDC sign-in routes per transport peer, ignoring spoofed forwarding headers, without limiting other paths', async () => {
+// Mirrors the production apps: the loopback test client stands in for Traefik.
+async function behindProxy() {
+  const { config } = await import('../src/config');
+  const app = express(); app.set('trust proxy', config.trustedProxies); return app;
+}
+
+it('bounds OIDC sign-in routes per real client, ignoring client-written forwarding entries, without limiting other paths', async () => {
   const { authRouter } = await import('../src/routes/auth');
-  const app = express(); app.set('trust proxy', true);
+  const app = await behindProxy();
   app.use(authRouter); app.get('/other', (_req, res) => res.sendStatus(204));
-  const login = (ip: string) => request(app).get('/login').set('X-Forwarded-For', ip);
-  expect((await login('192.0.2.1')).status).not.toBe(429);
-  expect((await request(app).get('/callback')).status).not.toBe(429);
-  expect((await login('198.51.100.7')).status).toBe(429);
-  expect((await request(app).get('/logout')).status).toBe(429);
-  expect((await request(app).get('/other')).status).toBe(204);
+  const from = (xff: string, path = '/login') => request(app).get(path).set('X-Forwarded-For', xff);
+  expect((await from('192.0.2.1')).status).not.toBe(429);
+  expect((await from('203.0.113.1, 192.0.2.1', '/callback')).status).not.toBe(429);
+  expect((await from('203.0.113.2, 192.0.2.1')).status).toBe(429); // rotating the client-written part doesn't help
+  expect((await from('192.0.2.1', '/logout')).status).toBe(429);
+  expect((await from('198.51.100.7')).status).not.toBe(429); // another client has its own budget
+  expect((await from('192.0.2.1', '/other')).status).toBe(204);
 });
 
 describe('programmatic admin API', () => {
   const owner = { _id: 'owner', status: 'active', roles: ['system_admin'] };
   async function api() {
     const { buildApiRouter } = await import('../src/api/mount');
-    const app = express();
+    const app = await behindProxy();
     app.use('/api/admin', buildApiRouter());
     app.use((_req, res) => res.sendStatus(204)); // past the router = authenticated and admitted
     return app;
   }
-  const call = (app: express.Express, key: string) => request(app).get('/api/admin/__probe').set('Authorization', 'Bearer ' + key);
+  const call = (app: express.Express, key: string, client = '192.0.2.1') =>
+    request(app).get('/api/admin/__probe').set('Authorization', 'Bearer ' + key).set('X-Forwarded-For', client);
   beforeEach(() => {
     h.users.mockResolvedValue(owner);
     k.findKey.mockImplementation(async (hash: string) => {
@@ -133,11 +141,38 @@ describe('programmatic admin API', () => {
     const app = await api();
     for (let i = 0; i < 3; i++) expect((await call(app, i < 2 ? 'good-a' : 'good-b')).status).toBe(204);
     expect((await call(app, 'bad-1')).status).toBe(401);
-    expect((await request(app).get('/api/admin/__probe')).status).toBe(401);
+    expect((await request(app).get('/api/admin/__probe').set('X-Forwarded-For', '192.0.2.1')).status).toBe(401); // no key at all
     const lookups = k.findKey.mock.calls.length;
     const denied = await call(app, 'bad-2');
     expect(denied.status).toBe(429); expect(denied.body).toEqual({ error: 'rate_limited' });
     expect(k.findKey).toHaveBeenCalledTimes(lookups);
+  });
+
+  it('keeps failure budgets per real client, so one client\'s bad keys never block another', async () => {
+    const app = await api();
+    for (const key of ['bad-1', 'bad-2']) expect((await call(app, key, '203.0.113.9')).status).toBe(401);
+    expect((await call(app, 'bad-3', '203.0.113.9')).status).toBe(429);
+    expect((await call(app, 'bad-3', '198.51.100.1, 203.0.113.9')).status).toBe(429); // spoofed prefix doesn't reset it
+    expect((await call(app, 'bad-4', '198.51.100.1')).status).toBe(401);
+    expect((await call(app, 'good-a', '198.51.100.1')).status).toBe(204);
+  });
+
+  it('lets a recently authenticated key through an exhausted failure budget, but not an unseen key', async () => {
+    const app = await api();
+    expect((await call(app, 'good-a')).status).toBe(204);
+    for (const key of ['bad-1', 'bad-2']) expect((await call(app, key)).status).toBe(401);
+    expect((await call(app, 'bad-3')).status).toBe(429);
+    expect((await call(app, 'good-a')).status).toBe(204); // known-good: still authenticated, not throttled
+    expect((await call(app, 'good-b')).status).toBe(429); // never seen by this process yet
+  });
+
+  it('forgets a known-good key as soon as it fails authentication (e.g. revoked)', async () => {
+    const app = await api();
+    expect((await call(app, 'good-a')).status).toBe(204);
+    for (const key of ['bad-1', 'bad-2']) expect((await call(app, key)).status).toBe(401);
+    k.findKey.mockResolvedValue(null); // good-a revoked
+    expect((await call(app, 'good-a')).status).toBe(401);
+    expect((await call(app, 'good-a')).status).toBe(429);
   });
 
   it('bounds authenticated API work per key, not per owner or peer', async () => {

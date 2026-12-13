@@ -5,7 +5,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
-  cfg: { demoMode: true, brandName: 'Menagerai', rateLimit: { windowMs: 60000, accessMax: 600, launcherMax: 120, demoLoginMax: 120, adminMax: 300, signInMax: 120, apiMax: 600, apiAuthFailureMax: 60 } },
+  cfg: { demoMode: true, brandName: 'Menagerai', trustedProxies: ['loopback', 'linklocal', 'uniquelocal'], rateLimit: { windowMs: 60000, accessMax: 600, launcherMax: 120, demoLoginMax: 120, adminMax: 300, signInMax: 120, apiMax: 600, apiAuthFailureMax: 60 } },
   usersFindOne: vi.fn(),
   usersUpdateOne: vi.fn(),
   createSession: vi.fn(async () => 'sid1'),
@@ -44,6 +44,7 @@ import { i18n } from '../src/i18n'; // real — supplies res.locals.t for the pi
 
 function makeApp(sessionId?: string) {
   const app = express();
+  app.set('trust proxy', h.cfg.trustedProxies);
   app.set('view engine', 'ejs');
   app.set('views', path.resolve(__dirname, '..', 'views'));
   app.use(cookieParser());
@@ -83,15 +84,16 @@ describe('GET /login (persona picker)', () => {
 });
 
 describe('POST /demo/login', () => {
-  it('caps anonymous persona login by the transport peer before database access', async () => {
+  it('caps anonymous persona login per real client before database access', async () => {
     h.usersFindOne.mockResolvedValue({ _id: 'u1', email: 'bo@demo.menagerai.dev', status: 'active' });
     const app = makeApp();
-    const login = (ip: string) => request(app).post('/demo/login').set('X-Forwarded-For', ip).type('form').send({ email: 'bo@demo.menagerai.dev' });
+    const login = (xff: string) => request(app).post('/demo/login').set('X-Forwarded-For', xff).type('form').send({ email: 'bo@demo.menagerai.dev' });
     for (let n = 0; n < 120; n++) expect((await login('192.0.2.1')).status).toBe(302);
     const reads = h.usersFindOne.mock.calls.length;
-    const rejected = await login('198.51.100.2');
+    const rejected = await login('198.51.100.2, 192.0.2.1'); // a client-written prefix doesn't reset the budget
     expect(rejected.status).toBe(429); expect(Number(rejected.headers['retry-after'])).toBeGreaterThan(0);
     expect(h.usersFindOne).toHaveBeenCalledTimes(reads);
+    expect((await login('198.51.100.2')).status).toBe(302); // another client has its own budget
   });
   it('requires the rendered CSRF proof before replacing an existing cookie identity', async () => {
     h.usersFindOne.mockResolvedValue({ _id: 'u1', email: 'bo@demo.menagerai.dev', status: 'active' });
