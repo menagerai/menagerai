@@ -106,6 +106,12 @@ describe('POST /demo/login', () => {
     const saved = await request(app).post('/demo/login').type('form').send({ email: 'bo@demo.menagerai.dev', _csrf: token });
     expect(saved.status).toBe(302); expect(h.createSession).toHaveBeenCalledTimes(1);
   });
+  it('answers a malformed next that normalizes to an unparseable URL with a redirect home, not a crash', async () => {
+    h.usersFindOne.mockResolvedValueOnce({ _id: 'u1', email: 'bo@demo.menagerai.dev', status: 'active' });
+    const res = await request(makeApp()).post('/demo/login').type('form').send({ email: 'bo@demo.menagerai.dev', next: '/a/..//[' });
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe('/');
+  });
   it('mints a session for a known persona, arms the reset, and redirects to a safe next', async () => {
     h.usersFindOne.mockResolvedValueOnce({ _id: 'u1', email: 'bo@demo.menagerai.dev', status: 'active' });
     const res = await request(makeApp()).post('/demo/login').type('form').send({ email: 'bo@demo.menagerai.dev', next: '/apps/pulse' });

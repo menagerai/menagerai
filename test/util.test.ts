@@ -101,6 +101,12 @@ describe('safeReturnTo — open-redirect defense', () => {
       expect(safeReturnTo(evil)).toBe('/');
     }
   });
+  it('never throws, even when the normalized value is not a parseable URL', () => {
+    for (const input of ['/a/..//[', '/.//[', '/a/..//[::1', '/a/..//%', '/a/..//a:b@[']) {
+      expect(() => safeReturnTo(input)).not.toThrow();
+      expect(safeReturnTo(input)).toBe('/');
+    }
+  });
   it('only ever returns a value that stays on the same origin', () => {
     const base = 'http://portal.test';
     for (const input of ['/a/..//evil.com', '/./b', '/a/../b?c#d', '/\t/evil.com', '//evil.com', '/%2F/x', '/ok']) {
