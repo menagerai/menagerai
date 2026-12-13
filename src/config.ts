@@ -21,6 +21,14 @@ function positiveInt(name: string, fallback: number, maximum: number): number {
   return n;
 }
 
+// Comma-separated trusted proxies. A bare number would be read by Express as an
+// address (2 → 0.0.0.2), not the hop count it looks like — refuse it outright.
+function trustedProxyList(name: string, fallback: string): string[] {
+  const list = opt(name, fallback).split(',').map((s) => s.trim()).filter(Boolean);
+  if (list.some((s) => /^\d+$/.test(s))) throw new Error(`Env var ${name} takes proxy addresses or ranges, not a hop count`);
+  return list;
+}
+
 // A fraction in [0,1]; out-of-range values are clamped rather than rejected.
 function frac(name: string, fallback: number): number {
   return Math.max(0, Math.min(1, int(name, fallback)));
@@ -110,11 +118,24 @@ export const config = {
   // Required (>=16 chars) in demo mode — validated by src/demo/startup.ts.
   demoSecret: opt('DEMO_SECRET'),
 
+  // Reverse proxies whose X-Forwarded-For entries are believed, as IPs, CIDR
+  // ranges or Express presets. req.ip is the first address, walking the chain
+  // from the right, that is NOT listed — so it is the real client however many
+  // listed proxies (Traefik, Cloudflare) the request crossed, and entries the
+  // client wrote further left are never reached. The default trusts only
+  // private/loopback peers (Traefik on the Docker network); add Cloudflare's
+  // published ranges for entrypoints behind it. Validated when the apps build.
+  trustedProxies: trustedProxyList('TRUSTED_PROXIES', 'loopback, linklocal, uniquelocal'),
+
   rateLimit: {
     windowMs: positiveInt('RATE_LIMIT_WINDOW_MS', 60_000, 86_400_000),
     accessMax: positiveInt('ACCESS_RATE_LIMIT_MAX', 600, 1_000_000),
     launcherMax: positiveInt('LAUNCHER_RATE_LIMIT_MAX', 120, 1_000_000),
     demoLoginMax: positiveInt('DEMO_LOGIN_RATE_LIMIT_MAX', 120, 1_000_000),
+    adminMax: positiveInt('ADMIN_RATE_LIMIT_MAX', 300, 1_000_000),
+    signInMax: positiveInt('SIGN_IN_RATE_LIMIT_MAX', 120, 1_000_000),
+    apiMax: positiveInt('API_RATE_LIMIT_MAX', 600, 1_000_000),
+    apiAuthFailureMax: positiveInt('API_AUTH_FAILURE_RATE_LIMIT_MAX', 60, 1_000_000),
   },
 
   decisionCacheTtlMs: int('DECISION_CACHE_TTL_MS', 30_000),

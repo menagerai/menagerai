@@ -19,8 +19,10 @@ const auditMock = vi.hoisted(() => vi.fn());
 vi.mock('../src/audit', () => ({ audit: auditMock }));
 // The JSON API is API-key gated; stand the key owner in as an admin.
 vi.mock('../src/middleware/apiKeyAuth', () => ({
-  requireApiKey: (req: { user?: unknown }, _res: unknown, next: () => void) => {
+  isRecentlyAuthenticatedKey: () => false,
+  requireApiKey: (req: { user?: unknown; apiKey?: unknown }, _res: unknown, next: () => void) => {
     req.user = { _id: 'admin1', email: 'admin@example.com', status: 'active', roles: ['system_admin'] };
+    req.apiKey = { _id: 'key1', user_id: 'admin1', name: 'test-key' };
     next();
   },
 }));

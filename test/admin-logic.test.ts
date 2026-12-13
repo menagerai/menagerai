@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   decodeCsvBuffer,
   parseCsvRows,
+  IMPORT_MAX_BYTES,
   parseJson,
   parseRoster,
   validateOverride,
@@ -34,6 +35,18 @@ describe('validEmail', () => {
     expect(validEmail('no-at')).toBe(false);
     expect(validEmail('a@b')).toBe(false);
     expect(validEmail('')).toBe(false);
+  });
+  it('accepts multi-label domains and rejects empty labels', () => {
+    expect(validEmail('first.last@mail.example.co.uk')).toBe(true);
+    expect(validEmail('a@b..c')).toBe(false);
+    expect(validEmail('a@.b.c')).toBe(false);
+    expect(validEmail('a@b.c.')).toBe(false);
+  });
+  it('runs in linear time on adversarial input (no polynomial backtracking)', () => {
+    const evil = '!@!.' + '!.'.repeat(50_000) + '@';
+    const t = performance.now();
+    expect(validEmail(evil)).toBe(false);
+    expect(performance.now() - t).toBeLessThan(100);
   });
 });
 
@@ -113,6 +126,10 @@ describe('parseRoster', () => {
 
 
 describe('parseCsvRows', () => {
+  it('refuses input longer than the upload cap instead of iterating it', () => {
+    expect(() => parseCsvRows('a'.repeat(IMPORT_MAX_BYTES + 1))).toThrow(RangeError);
+    expect(parseCsvRows('a'.repeat(10))).toEqual([['a'.repeat(10)]]);
+  });
   it('supports quoted commas, escaped quotes, and CRLF rows', () => {
     expect(parseCsvRows('Email,Name\r\n"a@example.com","Ada, A."\r\n"b@example.com","Bob ""B"""')).toEqual([
       ['Email', 'Name'],

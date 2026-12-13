@@ -90,6 +90,32 @@ describe('safeReturnTo — open-redirect defense', () => {
     expect(safeReturnTo(undefined)).toBe('/');
     expect(safeReturnTo(123 as unknown)).toBe('/');
   });
+  it('rejects paths a browser would normalize into another origin', () => {
+    expect(safeReturnTo('/\t/evil.com')).toBe('/');
+    expect(safeReturnTo('/\n/evil.com')).toBe('/');
+    expect(safeReturnTo('/\\/evil.com')).toBe('/');
+    expect(safeReturnTo('/%2F/evil.com')).toBe('/%2F/evil.com'); // encoded slash stays a path
+  });
+  it('rejects paths whose dot-segment normalization yields a protocol-relative URL', () => {
+    for (const evil of ['/a/..//evil.com', '/.//evil.com', '/%2e%2e//evil.com', '/a/%2E%2E//evil.com', '/a/../\\evil.com', '/a/..//evil.com/x?y#z']) {
+      expect(safeReturnTo(evil)).toBe('/');
+    }
+  });
+  it('never throws, even when the normalized value is not a parseable URL', () => {
+    for (const input of ['/a/..//[', '/.//[', '/a/..//[::1', '/a/..//%', '/a/..//a:b@[']) {
+      expect(() => safeReturnTo(input)).not.toThrow();
+      expect(safeReturnTo(input)).toBe('/');
+    }
+  });
+  it('only ever returns a value that stays on the same origin', () => {
+    const base = 'http://portal.test';
+    for (const input of ['/a/..//evil.com', '/./b', '/a/../b?c#d', '/\t/evil.com', '//evil.com', '/%2F/x', '/ok']) {
+      expect(new URL(safeReturnTo(input), base).origin).toBe(base);
+    }
+  });
+  it('keeps the query and fragment of a same-origin path', () => {
+    expect(safeReturnTo('/apps/demo?tab=1#top')).toBe('/apps/demo?tab=1#top');
+  });
 });
 
 describe('syncedNameFromClaims — Logto → portal name pull', () => {

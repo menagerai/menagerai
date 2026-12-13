@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { config } from '../config';
+import { signInRateLimit } from '../middleware/rate-limit';
 import { col } from '../db';
 import { audit } from '../audit';
 import { generators, getIdentityProvider } from '../idp';
@@ -15,7 +16,7 @@ const TX_COOKIE = 'menagerai_oidc_tx';
 
 export const authRouter = Router();
 
-authRouter.get('/login', async (req, res) => {
+authRouter.get('/login', signInRateLimit, async (req, res) => {
   const idp = getIdentityProvider();
   if (!idp) {
     // Unreachable in normal operation: when the provider is unconfigured the
@@ -60,7 +61,7 @@ authRouter.get('/login', async (req, res) => {
   }
 });
 
-authRouter.get('/callback', async (req, res) => {
+authRouter.get('/callback', signInRateLimit, async (req, res) => {
   const raw = req.cookies?.[TX_COOKIE];
   if (!raw) return res.redirect('/login');
   let tx: { code_verifier: string; state: string; nonce: string; returnTo: string; redirect_uri: string };
@@ -119,7 +120,7 @@ authRouter.get('/callback', async (req, res) => {
   }
 });
 
-authRouter.get('/logout', async (req, res) => {
+authRouter.get('/logout', signInRateLimit, async (req, res) => {
   const sid = getSessionId(req);
   if (sid) await destroySession(sid);
   clearSessionCookie(res);

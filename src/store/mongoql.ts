@@ -120,8 +120,17 @@ export function matches(doc: Doc, filter: Filter): boolean {
 
 // --- update application -----------------------------------------------------
 
-function setPlainPath(target: Doc, path: string, value: unknown): void {
+// Update keys can carry stored or caller data; a segment like `__proto__` would
+// walk into (and write onto) Object.prototype. Reject them at every write.
+const UNSAFE_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+function safePath(path: string): string[] {
   const parts = path.split('.');
+  for (const p of parts) if (UNSAFE_SEGMENTS.has(p)) throw new Error(`Unsafe update path: ${path}`);
+  return parts;
+}
+
+function setPlainPath(target: Doc, path: string, value: unknown): void {
+  const parts = safePath(path);
   let cur: Doc = target;
   for (let i = 0; i < parts.length - 1; i++) {
     const p = parts[i];
@@ -173,6 +182,7 @@ function pullMatch(el: unknown, cond: unknown): boolean {
 // Apply an update document to `doc` IN PLACE. Returns whether anything changed.
 export function applyUpdate(doc: Doc, update: UpdateDoc, filter: Filter = {}, arrayFilters: Filter[] = []): void {
   for (const [op, payload] of Object.entries(update)) {
+    for (const k of Object.keys(payload as Doc)) safePath(k);
     switch (op) {
       case '$set':
         for (const [k, v] of Object.entries(payload as Doc)) applySet(doc, k, v, filter, arrayFilters);

@@ -130,16 +130,23 @@ Reload previously open forms after rollout. Scripts using browser session cookie
 
 ### Authenticated request admission
 
-The launcher/profile pages and access-check APIs use process-local, identity-keyed admission limits. Both access-check endpoints share one budget for each verified IdP subject, so rotating tokens or forwarding headers does not reset it. Launcher/profile budgets are keyed to the authenticated local user, not a shared proxy IP. Exhausted budgets return HTTP 429 with `Retry-After` and standard quota headers, before downstream policy reads.
+The launcher/profile pages, admin UI, programmatic admin API and access-check APIs use process-local, identity-keyed admission limits. Both access-check endpoints share one budget for each verified IdP subject, so rotating tokens or forwarding headers does not reset it. Launcher/profile and admin UI budgets are keyed to the authenticated local user, and `/api/admin` budgets to the API key, not a shared proxy IP. Exhausted budgets return HTTP 429 with `Retry-After` and standard quota headers, before downstream policy reads.
 
 | Optional environment variable | Default | Meaning |
 |---|---:|---|
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Window duration; positive integer up to `86400000` |
 | `ACCESS_RATE_LIMIT_MAX` | `600` | Combined single/batch access requests per subject per window |
 | `LAUNCHER_RATE_LIMIT_MAX` | `120` | Combined launcher/profile requests per user per window |
-| `DEMO_LOGIN_RATE_LIMIT_MAX` | `120` | Demo sign-ins per transport-peer IP group per window |
+| `DEMO_LOGIN_RATE_LIMIT_MAX` | `120` | Demo sign-ins per client IP group per window |
+| `ADMIN_RATE_LIMIT_MAX` | `300` | Admin UI requests per admin user per window |
+| `SIGN_IN_RATE_LIMIT_MAX` | `120` | OIDC `/login`, `/callback` and `/logout` requests per client IP group per window |
+| `API_RATE_LIMIT_MAX` | `600` | `/api/admin` requests per API key per window |
+| `API_AUTH_FAILURE_RATE_LIMIT_MAX` | `60` | Failed `/api/admin` authentications per client IP group per window, checked before the key lookup |
+| `TRUSTED_PROXIES` | `loopback, linklocal, uniquelocal` | Reverse proxies whose `X-Forwarded-For` entries are believed (IPs, CIDR ranges or Express presets; comma-separated) |
 
-Request limits must be positive integers up to `1000000`; invalid values fail configuration loading rather than silently disabling protection. Defaults work without adding environment fields. These are **not fleet-wide quotas**: independent processes have independent counters, and restarts reset them. The anonymous demo picker uses its actual socket peer (IPv4-mapped addresses normalized; IPv6 grouped by the library), never spoofable forwarding headers. Visitors behind one reverse proxy share that demo budget; tune it for expected demo traffic. Authentication/session resolution happens before the identity-keyed limits. Retain ingress protections for unauthenticated traffic, IdP calls and other routes; this does not throttle the internal ForwardAuth verifier.
+Request limits must be positive integers up to `1000000`; invalid values fail configuration loading rather than silently disabling protection. Defaults work without adding environment fields. These are **not fleet-wide quotas**: independent processes have independent counters, and restarts reset them. The pre-authentication limits (demo picker, OIDC sign-in, failed API authentication) key on the real client address, `req.ip` resolved through `TRUSTED_PROXIES` (below), so entries a client writes into `X-Forwarded-For` never reset a budget (IPv4-mapped addresses normalized; IPv6 grouped by the library). Successful API calls never spend the failure budget, and keys the process authenticated in the last 7 days bypass it entirely (they are still fully authenticated), so a legitimate integration sharing an address with a misbehaving client keeps working. Authentication/session resolution happens before the identity-keyed limits. Retain ingress protections for unauthenticated traffic, IdP calls and other routes; this does not throttle the internal ForwardAuth verifier.
+
+**Client addresses behind proxies.** The app walks `X-Forwarded-For` from the right, skipping addresses listed in `TRUSTED_PROXIES`, and takes the first one that is not listed as the client. Session IPs on `/profile` and the per-client limits use it. The default trusts only loopback and private addresses, which covers Traefik on the Docker network. An entrypoint behind a CDN such as Cloudflare also needs the CDN's published ranges listed; otherwise each CDN edge counts as one client (safe, but many visitors share a budget). Invalid entries, including a bare number such as `2` (the setting takes addresses, not a hop count), stop the app at startup. See [DEPLOY.md](DEPLOY.md#client-ip-addresses-traefik-and-cloudflare) for setup and verification.
 
 ## Programmatic administration for agents and automation
 

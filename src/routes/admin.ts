@@ -5,12 +5,13 @@ import { flash } from '../flash';
 import { col } from '../db';
 import { decideFrom } from '../decide';
 import { requireAdmin } from '../middleware/auth';
+import { adminRateLimit } from '../middleware/rate-limit';
 import { adminCsrf, validateAdminCsrf } from '../middleware/csrf';
 import { config } from '../config';
 import { managementConfigured } from '../idp/config';
 import { dashboardActivitySnapshot, buildHeatmap, dailyCountsForApp, dailyCountsForUser, heatmapSinceDay, topAppsForUser, topUsersForApp, topAppsByActivity, topUsersByActivity, DASHBOARD_RANK_DAYS, RankBoost } from '../usage';
 import { fetchAppLlmDaily, fetchUserLlmDaily, fetchAllAppLlmTotals, fetchAllUserLlmTotals, sumWindow, llmConfigured, llmUserConfigured, LlmDailyRow } from '../llm';
-import { decodeCsvBuffer, parseCsvRows, parseRoster } from '../admin-logic';
+import { decodeCsvBuffer, IMPORT_MAX_BYTES, parseCsvRows, parseRoster } from '../admin-logic';
 import { ApiError, NotFoundError } from '../services/errors';
 import { isSuperadmin, PROTECTED_ROLE } from '../services/common';
 import * as usersSvc from '../services/users';
@@ -25,11 +26,11 @@ import { swaggerAssetsPath, swaggerHtml } from '../api/docs';
 
 // Batch user import accepts a small CSV in memory; cap the size and the
 // row count so a stray upload can't exhaust memory or hammer Logto.
-const importUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 10, fieldSize: 16 * 1024, parts: 12 } });
+const importUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: IMPORT_MAX_BYTES, files: 1, fields: 10, fieldSize: 16 * 1024, parts: 12 } });
 const IMPORT_MAX_ROWS = 5000;
 
 export const adminRouter = Router();
-adminRouter.use(requireAdmin);
+adminRouter.use(requireAdmin, adminRateLimit);
 adminRouter.use(adminCsrf);
 
 // Expose the active path so the sidebar can highlight the current section
