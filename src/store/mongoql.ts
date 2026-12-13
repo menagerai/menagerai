@@ -130,14 +130,20 @@ function safePath(path: string): string[] {
 }
 
 function setPlainPath(target: Doc, path: string, value: unknown): void {
-  const parts = safePath(path);
+  const parts = path.split('.');
   let cur: Doc = target;
-  for (let i = 0; i < parts.length - 1; i++) {
+  for (let i = 0; i < parts.length; i++) {
     const p = parts[i];
+    // Compared inline (not via safePath's Set) so static analysis sees the guard
+    // on the exact key used for each write.
+    if (p === '__proto__' || p === 'constructor' || p === 'prototype') throw new Error(`Unsafe update path: ${path}`);
+    if (i === parts.length - 1) {
+      cur[p] = value;
+      return;
+    }
     if (cur[p] == null || typeof cur[p] !== 'object') cur[p] = {};
     cur = cur[p];
   }
-  cur[parts[parts.length - 1]] = value;
 }
 
 // Apply one `$set` entry, handling positional (`field.$`) and arrayFilters
